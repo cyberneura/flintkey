@@ -499,6 +499,28 @@ listed only once something is typed; the keywords rank them first.
 | Log Out… | `logout`, `log out` | Asks the login window to log out, with the same confirmation |
 | Launchpad | `launchpad`, `apps` | Opens Launchpad, or the Apps app on macOS 26 and later, which replaced it |
 
+System Settings panes open through `x-apple.systempreferences:` URLs with the pane's extension id (the
+`CFBundleIdentifier` of its bundle in `/System/Library/ExtensionKit/Extensions`). Their rows show the System
+Settings icon, as do command files whose `url` uses that scheme.
+
+| Title | Keywords |
+|---|---|
+| Bluetooth Settings | `bluetooth` |
+| Wi-Fi Settings | `wifi`, `wi-fi` |
+| Network Settings | `network` |
+| VPN Settings | `vpn` |
+| Accessibility Settings | `accessibility` |
+| Keyboard Settings | `keyboard`, `shortcuts`, `keyboard shortcuts` (the shortcuts sheet has no address; the pane's button opens it) |
+| Siri Settings | `siri`, `apple intelligence` |
+| Desktop & Dock Settings | `desktop`, `dock`, `mission control`, `stage manager` |
+| Displays Settings | `displays`, `display arrangement` |
+| Privacy & Security Settings | `privacy` (not `security`, so `se` still ranks System Settings first) |
+| Sound Settings | `sound`, `audio` |
+| Notifications Settings | `notifications` |
+| Trackpad Settings | `trackpad` |
+| Login Items Settings | `login items`, `startup` |
+| Software Update | `software update`, `update` |
+
 Their ids start with `system:`. A command file that opens System Settings (or any app) without arguments hides
 the duplicate app search entry, as other commands do. Windows and Linux have none yet.
 

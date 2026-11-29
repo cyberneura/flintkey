@@ -1,5 +1,5 @@
-//! Built-in commands for the operating system itself (System Settings, the screen saver, locking the screen,
-//! restarting, logging out, Launchpad), so they work without a command file. Only macOS has them.
+//! Built-in commands for the operating system itself (System Settings and its common panes, the screen saver,
+//! locking the screen, restarting, logging out, Launchpad), so they work without a command file. Only macOS has them.
 //!
 //! Like apps, they are listed only once something is typed.
 
@@ -10,6 +10,90 @@ use std::path::Path;
 
 /// The prefix of a built-in command's id. No command file can have it (`:` is not in file names Flintkey writes).
 pub const ID_PREFIX: &str = "system:";
+
+pub const SYSTEM_SETTINGS: &str = "/System/Applications/System Settings.app";
+/// System Settings opens the pane whose extension id follows this scheme. The ids are the `CFBundleIdentifier`s of
+/// the `.appex` bundles in `/System/Library/ExtensionKit/Extensions`.
+const SETTINGS_PANE_SCHEME: &str = "x-apple.systempreferences:";
+
+/// Title, keywords and pane extension id.
+const SETTINGS_PANES: &[(&str, &[&str], &str)] = &[
+    ("Bluetooth Settings", &["bluetooth"], "com.apple.BluetoothSettings"),
+    (
+        "Wi-Fi Settings",
+        &["wifi", "wi-fi"],
+        "com.apple.wifi-settings-extension",
+    ),
+    ("Network Settings", &["network"], "com.apple.Network-Settings.extension"),
+    (
+        "VPN Settings",
+        &["vpn"],
+        "com.apple.NetworkExtensionSettingsUI.NESettingsUIExtension",
+    ),
+    (
+        "Accessibility Settings",
+        &["accessibility"],
+        "com.apple.Accessibility-Settings.extension",
+    ),
+    // The pane has no address of its own for the shortcuts sheet; its "Keyboard Shortcuts…" button opens it.
+    (
+        "Keyboard Settings",
+        &["keyboard", "shortcuts", "keyboard shortcuts"],
+        "com.apple.Keyboard-Settings.extension",
+    ),
+    (
+        "Siri Settings",
+        &["siri", "apple intelligence"],
+        "com.apple.Siri-Settings.extension",
+    ),
+    (
+        "Desktop & Dock Settings",
+        &["desktop", "dock", "mission control", "stage manager"],
+        "com.apple.Desktop-Settings.extension",
+    ),
+    (
+        "Displays Settings",
+        &["displays", "display arrangement"],
+        "com.apple.Displays-Settings.extension",
+    ),
+    // Not `security`: on a fresh install `se` would put this pane above System Settings, as keyword prefix
+    // matches with equal use are ordered by title. The title still matches `security`.
+    (
+        "Privacy & Security Settings",
+        &["privacy"],
+        "com.apple.settings.PrivacySecurity.extension",
+    ),
+    (
+        "Sound Settings",
+        &["sound", "audio"],
+        "com.apple.Sound-Settings.extension",
+    ),
+    (
+        "Notifications Settings",
+        &["notifications"],
+        "com.apple.Notifications-Settings.extension",
+    ),
+    (
+        "Trackpad Settings",
+        &["trackpad"],
+        "com.apple.Trackpad-Settings.extension",
+    ),
+    (
+        "Login Items Settings",
+        &["login items", "startup"],
+        "com.apple.LoginItems-Settings.extension",
+    ),
+    (
+        "Software Update",
+        &["software update", "update"],
+        "com.apple.Software-Update-Settings.extension",
+    ),
+];
+
+/// Whether `url` opens a pane of System Settings (so it can show System Settings' icon).
+pub fn opens_settings_pane(url: &str) -> bool {
+    url.starts_with(SETTINGS_PANE_SCHEME)
+}
 
 const LAUNCHPAD: &str = "/System/Applications/Launchpad.app";
 /// macOS 26 replaced Launchpad with the Apps app.
@@ -28,12 +112,12 @@ const LOCK: &str = "/usr/bin/pmset displaysleepnow";
 /// systems that no longer have Launchpad.
 pub fn macos_commands(exists: impl Fn(&Path) -> bool) -> Vec<StoredCommand> {
     let launchpad = if exists(Path::new(LAUNCHPAD)) { LAUNCHPAD } else { APPS };
-    vec![
+    let mut commands = vec![
         entry(
             "settings",
             "System Settings",
             &["settings", "preferences"],
-            app("/System/Applications/System Settings.app"),
+            app(SYSTEM_SETTINGS),
         ),
         entry(
             "screen-saver",
@@ -45,7 +129,29 @@ pub fn macos_commands(exists: impl Fn(&Path) -> bool) -> Vec<StoredCommand> {
         entry("restart", "Restart…", &["restart", "reboot"], script(RESTART)),
         entry("log-out", "Log Out…", &["logout", "log out"], script(LOG_OUT)),
         entry("launchpad", "Launchpad", &["launchpad", "apps"], app(launchpad)),
-    ]
+    ];
+    commands.extend(SETTINGS_PANES.iter().map(|(title, keywords, pane)| {
+        let id = format!("settings-{}", slug(title.trim_end_matches(" Settings")));
+        entry(
+            &id,
+            title,
+            keywords,
+            Action::Url {
+                url: format!("{SETTINGS_PANE_SCHEME}{pane}"),
+            },
+        )
+    }));
+    commands
+}
+
+/// `Privacy & Security` → `privacy-security`.
+fn slug(title: &str) -> String {
+    title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 fn app(path: &str) -> Action {
@@ -118,7 +224,7 @@ mod tests {
         // Assert
         let ids: Vec<&str> = commands.iter().map(|stored| stored.id.as_str()).collect();
         assert_eq!(
-            ids,
+            ids[..6],
             [
                 "system:settings",
                 "system:screen-saver",
@@ -128,6 +234,34 @@ mod tests {
                 "system:launchpad"
             ]
         );
+        assert!(ids.contains(&"system:settings-privacy-security"));
+        assert!(ids.contains(&"system:settings-wi-fi"));
+        assert!(ids.contains(&"system:settings-software-update"));
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len());
         assert!(commands.iter().all(|stored| !stored.command.keywords.is_empty()));
+    }
+
+    #[test]
+    fn settings_panes_open_by_their_extension_id() {
+        // Act
+        let commands = macos_commands(|_| true);
+
+        // Assert
+        let bluetooth = commands
+            .iter()
+            .find(|stored| stored.id == "system:settings-bluetooth")
+            .unwrap();
+        assert_eq!(bluetooth.command.title, "Bluetooth Settings");
+        match &bluetooth.command.action {
+            Action::Url { url } => {
+                assert_eq!(url, "x-apple.systempreferences:com.apple.BluetoothSettings");
+                assert!(opens_settings_pane(url));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!opens_settings_pane("https://example.com/"));
     }
 }

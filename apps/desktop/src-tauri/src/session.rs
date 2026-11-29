@@ -335,6 +335,13 @@ impl Session {
             icons.extend(resolve(own, format!("commands/{}.yaml", stored.id)));
         }
         match &command.action {
+            Action::Url { url } if flintkey_core::system::opens_settings_pane(url) => icons.extend(
+                apps::find(&self.apps, flintkey_core::system::SYSTEM_SETTINGS, &self.home).map(|installed| {
+                    IconRef::App {
+                        path: installed.path.display().to_string(),
+                    }
+                }),
+            ),
             // Only the site's root is ever requested for it (see `favicon::site_root`).
             Action::Url { url } => {
                 icons.extend(flintkey_core::favicon::site_root(url).map(|root| IconRef::Favicon { url: root }))
@@ -645,15 +652,50 @@ mod tests {
         let empty = session.search("");
         let lock = session.search("lock");
         let settings = session.search("settings");
+        let short = session.search("se");
 
         // Assert
         assert!(empty.is_empty(), "{empty:?}");
         assert_eq!(lock[0].id, "system:lock");
         assert_eq!(settings[0].id, "system:settings");
+        assert_eq!(short[0].id, "system:settings");
         // On a Mac, the System Settings app itself is listed once, as the built-in command.
         assert_eq!(settings.iter().filter(|row| row.title == "System Settings").count(), 1);
         let plan = session.plan("system:lock", None, None).unwrap();
         assert!(matches!(plan, Plan::Spawn(_)), "{plan:?}");
+    }
+
+    // Reads the real System Settings bundle, which only a Mac has.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn settings_pane_rows_show_the_system_settings_icon() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command(
+            "sharing",
+            "title: Sharing\ntype: url\nurl: x-apple.systempreferences:com.apple.Sharing-Settings.extension\n",
+        );
+        let mut session = Session::new(
+            fixture.dir.path().join("config"),
+            &fixture.dir.path().join("state"),
+            PathBuf::from("/Users/me"),
+            Os::Macos,
+        )
+        .with_app_folders(vec![PathBuf::from("/System/Applications")]);
+        session.reload();
+
+        // Act
+        let bluetooth = session.search("bluetooth");
+        let sharing = session.search("sharing");
+
+        // Assert
+        let settings_icon = [IconRef::App {
+            path: flintkey_core::system::SYSTEM_SETTINGS.into(),
+        }];
+        assert_eq!(bluetooth[0].id, "system:settings-bluetooth");
+        assert_eq!(bluetooth[0].icons, settings_icon);
+        let sharing = sharing.iter().find(|row| row.id == "sharing").unwrap();
+        assert_eq!(sharing.icons, settings_icon);
     }
 
     #[test]
