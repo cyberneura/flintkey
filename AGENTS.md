@@ -12,6 +12,8 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
   Each is an independent Cargo project, and product code does not reference them.
 - `apps/desktop`: Desktop app (Tauri 2 + Svelte 5 + Tailwind 4). A thin layer that calls the core.
   - `src-tauri/src/main.rs`: Background process, tray, hotkeys, showing / hiding the window.
+  - `src-tauri/src/cli.rs`: What the binary does when given arguments (`check`, `--help`, `--version`). Answered at
+    the top of `main`, before the app is built.
   - `src-tauri/src/placement.rs`: Computes where to put the window (pure functions).
   - `src-tauri/src/session.rs`: State that does not depend on the window (loading, search, planning a run).
   - `src-tauri/src/showing.rs`: A number per showing of the window, and accepting run requests (pure state).
@@ -23,6 +25,8 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
   - `src/`: The launcher window's page. Key handling is in `src/lib/keys.ts`.
   - `src/settings/` and `settings.html`: The settings window's page. Hotkey strings are read and written in
     `src/lib/hotkey.ts`.
+- `skills/flintkey/SKILL.md`: The skill for AI coding agents that edit the configuration files. Distributed with
+  `npx skills add cyberneura/flintkey`.
 
 ## Commands
 
@@ -63,6 +67,13 @@ dependencies, regenerate `THIRD-PARTY-NOTICES.txt` with `scripts/generate-third-
   transparent or dark background (so it does not turn white if it appears before the page is drawn).
 - Do not put personal names, company names or other data from a real setup into tests and documents; use neutral
   examples (the project is open source).
+- `skills/flintkey/SKILL.md` repeats facts of the implementation, and agents act on what it says. When changing one
+  of them, change the skill in the same pull request: the keys and validation of command files, `settings.yaml` and
+  `icons.yaml`; which files are read and watched; the format of new files (`document.rs`); the hotkey rules; the
+  output, exit status and limits of `check`. Nothing fails when the text goes stale.
+- Arguments to the app's binary are handled in `cli.rs`, at the top of `main`. Past that point a second process only
+  makes the running app show its launcher (single instance), so a command-line request must never reach
+  `tauri::Builder`, and must not create the window, the tray, hotkeys, the folder watch or any file.
 - Window coordinates mean different things on each OS. Keep position calculations inside `placement::place`, and
   do not compare values returned by the window API directly.
 
