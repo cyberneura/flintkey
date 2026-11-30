@@ -9,12 +9,15 @@
   let changedWhileEditing = $state(false);
 
   let page = $state<SettingsPage | null>(null);
-  let form = $state<SettingsForm>({ hotkey: '', display: 'cursor', terminal: null });
+  let form = $state<SettingsForm>({ hotkey: '', display: 'cursor', opacity: 95, terminal: null });
   let source = $state('');
   let editingSource = $state(false);
   let problems = $state<string[]>([]);
   let status = $state('');
   let saving = $state(false);
+  // `null` until the OS has answered.
+  let launchAtLogin = $state<boolean | null>(null);
+  let launchProblems = $state<string[]>([]);
 
   const dirty = $derived(
     page !== null &&
@@ -49,6 +52,35 @@
       problems = problemsOf(error);
     }
   }
+
+  async function loadLaunchAtLogin() {
+    try {
+      launchAtLogin = await api.launchAtLogin();
+      launchProblems = [];
+    } catch (error) {
+      launchProblems = problemsOf(error);
+    }
+  }
+
+  async function setLaunchAtLogin(box: HTMLInputElement) {
+    const enabled = box.checked;
+    try {
+      launchAtLogin = await api.launchAtLoginSet(enabled);
+      launchProblems = [];
+    } catch (error) {
+      const failed = problemsOf(error);
+      await loadLaunchAtLogin();
+      launchProblems = [...failed, ...launchProblems];
+      // The click already flipped the box; when the state did not change, Svelte has nothing to redraw.
+      box.checked = launchAtLogin ?? false;
+    }
+  }
+
+  // The login item file can be removed outside Flintkey, so ask again each time the window is shown.
+  $effect(() => {
+    void reloadKey;
+    untrack(() => loadLaunchAtLogin());
+  });
 
   // Reload whenever the window is shown again or the files change on disk. Unsaved edits are kept (Revert loads
   // the file again); a change on disk under them is pointed out.
@@ -95,6 +127,7 @@
   const terminals = [
     { value: '', label: 'OS default' },
     { value: 'terminal', label: 'Terminal.app (macOS)' },
+    { value: 'astragal', label: 'Astragal (macOS)' },
     { value: 'windows-terminal', label: 'Windows Terminal (Windows)' },
   ];
 </script>
@@ -164,6 +197,23 @@
       </section>
 
       <section class="flex flex-col gap-2">
+        <h2 class="text-sm font-medium text-zinc-200">Launcher background opacity</h2>
+        <div class="flex items-center gap-3">
+          <input
+            type="range"
+            data-annotate="general-opacity"
+            class="w-72 accent-amber-500"
+            min="30"
+            max="100"
+            step="5"
+            value={form.opacity}
+            oninput={(event) => (form.opacity = Number(event.currentTarget.value))}
+          />
+          <span class="w-12 text-sm text-zinc-300">{form.opacity}%</span>
+        </div>
+      </section>
+
+      <section class="flex flex-col gap-2">
         <h2 class="text-sm font-medium text-zinc-200">Terminal for <code>type: terminal</code></h2>
         <select
           data-annotate="general-terminal"
@@ -198,6 +248,21 @@
       </button>
       {#if status}<span class="text-sm text-emerald-300">{status}</span>{/if}
     </div>
+
+    <section class="flex flex-col gap-2 border-t border-zinc-800 pt-4">
+      <label class="flex items-center gap-2 text-sm text-zinc-300">
+        <input
+          type="checkbox"
+          data-annotate="general-launch-at-login"
+          checked={launchAtLogin ?? false}
+          disabled={launchAtLogin === null}
+          onchange={(event) => setLaunchAtLogin(event.currentTarget)}
+        />
+        Start Flintkey when you log in
+      </label>
+      <p class="text-sm text-zinc-400">Applied at once; this is not part of <code>settings.yaml</code>.</p>
+      <Problems problems={launchProblems} />
+    </section>
 
     <section class="flex flex-col gap-1 border-t border-zinc-800 pt-4 text-sm text-zinc-400">
       <span>Settings are saved to <code class="text-zinc-300">{page.config_dir}/settings.yaml</code>.</span>

@@ -14,15 +14,22 @@ use std::process::{Command, Stdio};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalApp {
     Terminal,
+    /// Astragal, through the command-line tool inside its app bundle.
+    Astragal,
     WindowsTerminal,
 }
 
 impl TerminalApp {
-    pub const ALL: [TerminalApp; 2] = [TerminalApp::Terminal, TerminalApp::WindowsTerminal];
+    pub const ALL: [TerminalApp; 3] = [
+        TerminalApp::Terminal,
+        TerminalApp::Astragal,
+        TerminalApp::WindowsTerminal,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             TerminalApp::Terminal => "terminal",
+            TerminalApp::Astragal => "astragal",
             TerminalApp::WindowsTerminal => "windows-terminal",
         }
     }
@@ -41,7 +48,7 @@ impl TerminalApp {
 
     fn runs_on(self, os: Os) -> bool {
         match self {
-            TerminalApp::Terminal => os == Os::Macos,
+            TerminalApp::Terminal | TerminalApp::Astragal => os == Os::Macos,
             TerminalApp::WindowsTerminal => os == Os::Windows,
         }
     }
@@ -180,6 +187,9 @@ fn osascript(lines: &[&str], command_line: String) -> Process {
     }
 }
 
+/// A single argument after `-e` reaches the user's shell as is, so the command keeps its pipes and quoting.
+const ASTRAGAL: &str = "/Applications/Astragal.app/Contents/MacOS/astragal";
+
 fn terminal_process(run: &str, cwd: Option<&str>, machine: &Machine) -> Result<Process, LaunchError> {
     let app = machine
         .terminal
@@ -222,6 +232,22 @@ fn terminal_process(run: &str, cwd: Option<&str>, machine: &Machine) -> Result<P
             ],
             unix_command_line(),
         ),
+        TerminalApp::Astragal => {
+            // Without a folder the tab would start in Flintkey's own working directory (`/`), so use the home
+            // folder, as Terminal.app does.
+            let dir = cwd.unwrap_or_else(|| machine.home.to_path_buf());
+            Process {
+                program: ASTRAGAL.into(),
+                args: vec![
+                    "--working-directory".into(),
+                    dir.to_string_lossy().into_owned(),
+                    "-e".into(),
+                    run.to_string(),
+                ],
+                cwd: None,
+                env: Vec::new(),
+            }
+        }
         TerminalApp::WindowsTerminal => {
             let mut args = Vec::new();
             // Windows Terminal splits command lines on `;` even inside arguments. Escape `;` in
@@ -850,6 +876,33 @@ mod tests {
 
         // Assert
         assert_eq!(process.args.last().unwrap(), r"cd '/tmp/it'\''s here' && ls");
+    }
+
+    #[test]
+    fn astragal_gets_the_command_as_one_argument_and_starts_at_home_without_a_folder() {
+        // Arrange
+        let action = |cwd: Option<&str>| Action::Terminal {
+            run: "ls -la | grep 'my file'".into(),
+            cwd: cwd.map(Into::into),
+        };
+        let mut astragal = machine(Os::Macos);
+        astragal.terminal = Some(TerminalApp::Astragal);
+
+        // Act
+        let with_folder = spawned(plan(&action(Some("~/my work")), &astragal).unwrap());
+        let without = spawned(plan(&action(None), &astragal).unwrap());
+
+        // Assert
+        assert_eq!(
+            with_folder.program,
+            "/Applications/Astragal.app/Contents/MacOS/astragal"
+        );
+        let folder = Path::new("/home/me").join("my work").display().to_string();
+        assert_eq!(
+            with_folder.args,
+            strings(&["--working-directory", &folder, "-e", "ls -la | grep 'my file'"])
+        );
+        assert_eq!(without.args[1], Path::new("/home/me").display().to_string());
     }
 
     #[test]

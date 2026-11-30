@@ -14,6 +14,8 @@ pub struct SettingsForm {
     pub hotkey: String,
     /// `cursor` / `primary`.
     pub display: String,
+    /// Launcher background opacity in percent.
+    pub opacity: u8,
     /// A terminal name, or `None` for the OS default.
     pub terminal: Option<String>,
 }
@@ -69,6 +71,7 @@ impl SettingsForm {
         Self {
             hotkey: settings.hotkey.clone(),
             display: settings.display.name().to_string(),
+            opacity: settings.opacity,
             terminal: settings.terminal.map(|app| app.name().to_string()),
         }
     }
@@ -82,6 +85,7 @@ impl SettingsForm {
         Ok(Settings {
             hotkey: self.hotkey.trim().to_string(),
             display,
+            opacity: self.opacity,
             terminal,
         })
     }
@@ -291,6 +295,7 @@ mod tests {
         let settings = Settings {
             hotkey: "shift+ctrl+space".into(),
             display: Display::Primary,
+            opacity: 100,
             terminal: Some(TerminalApp::Terminal),
         };
         let mut bad = SettingsForm::from_settings(&settings);
@@ -305,6 +310,7 @@ mod tests {
         let default_terminal = SettingsForm {
             hotkey: "alt+space".into(),
             display: "cursor".into(),
+            opacity: 95,
             terminal: Some(String::new()),
         };
         assert_eq!(default_terminal.to_settings().unwrap().terminal, None);
