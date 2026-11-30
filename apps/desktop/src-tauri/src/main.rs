@@ -3,6 +3,7 @@
 // Do not open a console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cli;
 mod diag;
 mod forms;
 mod hotkeys;
@@ -26,6 +27,7 @@ use session::{IconRef, Row, Session};
 use showing::Showing;
 #[cfg(target_os = "macos")]
 use showing::{KeyCheck, WatchStep, key_check, watch_step};
+use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -691,7 +693,13 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn main() {
+fn main() -> ExitCode {
+    // A command-line request is answered here, before anything of the app exists: once the app is being built, a
+    // second process only makes the running one show its launcher, and nothing is returned to the caller.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(status) = cli::run(&args) {
+        return status;
+    }
     let home = std::env::home_dir().expect("the user has a home directory");
     let config_dir = paths::config_dir().expect("the user has a home directory");
     let state_dir = paths::state_dir().expect("the user has a home directory");
@@ -823,4 +831,5 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("the application starts");
+    ExitCode::SUCCESS
 }

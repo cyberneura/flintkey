@@ -13,6 +13,8 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | App search with icons (macOS) | Implemented |
 | Built-in system commands (macOS) | Implemented |
 | Migration from Alfred (`import-alfred` in the CLI) | Implemented |
+| Checking the configuration from the command line (`flintkey-desktop check`) | Implemented |
+| Skill for AI coding agents that edit the configuration (`skills/flintkey`) | Implemented |
 | Widgets (above the launcher window) | Not implemented |
 | Settings window (general settings, launcher hotkey, commands) | Implemented |
 | Plugin system, development-starter plugin | Not implemented |
@@ -23,6 +25,8 @@ Not yet confirmed on real hardware:
 - All Windows behavior (running scripts with PowerShell, Windows Terminal, launching apps), including the released
   installer: CI only shows that it builds and that the tests pass on Windows.
   The assembled command lines are fixed by tests, but they have never been run on a real Windows machine.
+  This includes `flintkey-desktop.exe check`: the release build has no console, so its output may only arrive when
+  it is captured or redirected.
 - Resolving real 1Password secrets. The input and output format of `op inject` has been confirmed,
   and resolution itself is tested with a stand-in `op`.
 - The Japanese IME has been checked on macOS (the display during composition, and that the Enter that commits does not run a command). Windows is not checked.
@@ -42,6 +46,7 @@ flintkey/
 │   ├── src/                The launcher window's page
 │   └── src-tauri/          Background process, tray, hotkey, window placement
 ├── docs/design.md
+├── skills/flintkey/        Skill for AI coding agents that edit the configuration files
 └── spikes/                 Experiments that design decisions were based on. Not part of the product
 ```
 
@@ -166,13 +171,14 @@ A white background is never shown, not even for a moment.
 ### When things are reloaded
 
 The configuration folder is watched (`apps/desktop/src-tauri/src/watch.rs`, with the `notify` crate). When
-`settings.yaml` or a file in `commands/` changes, whether from an editor, `git pull` or the settings window, the app
-loads the files again, registers the hotkeys again, and refreshes the open windows. Nothing has to be reopened.
+`settings.yaml`, `icons.yaml`, a file in `commands/` or a file in `icons/` changes, whether from an editor,
+`git pull` or the settings window, the app loads the files again, registers the hotkeys again, and refreshes the
+open windows. Nothing has to be reopened.
 
 - Changes are applied once the folder has been quiet for 300 ms, so a save that touches a file several times, or a
   pull that changes hundreds of files, is loaded once.
-- Hidden files (the app's own temporary files, editor swap files), files in subfolders and other files are ignored,
-  as they are when loading.
+- Hidden files (the app's own temporary files, editor swap files), files in subfolders of `commands/` and other
+  files are ignored, as they are when loading. Files in `icons/` count at any depth.
 - A configuration folder reached through a symlink (for example kept in a Git checkout) is watched at its real path.
   A `settings.yaml` or command file that is itself a symlink to a file outside the folder is not watched.
 - The folder and its `commands` folder are created at startup if they are missing, so they can be watched.
@@ -212,6 +218,71 @@ Errors are shown in a red band at the bottom of the window.
   the error is shown the next time the user shows the window.
 
 Launching is done on a separate thread. While waiting for 1Password authentication, the window stays hidden and does not block anything.
+
+## Command line
+
+The app's binary answers a few arguments instead of starting the app (`apps/desktop/src-tauri/src/cli.rs`):
+
+| Arguments | What happens |
+|---|---|
+| none | The app starts. If it is already running, the running one shows its launcher |
+| `check` | The problems in the configuration files are printed, one per line |
+| `--help`, `-h`, `help` | The usage is printed |
+| `--version`, `-V` | The version is printed |
+| one of the above with anything else (`check x`, `--json check`, `--help x`) | An error on standard error, exit status 2 |
+| another word first (`chek`) | An error on standard error, exit status 2 |
+| only flags and values it does not know (`--x`, `-x value`) | The app starts, as with no arguments |
+
+Anything that looks like a request is refused rather than passed on, because starting the app instead would show the
+launcher over whatever the user is typing, and would never return to a caller waiting for output. Arguments that
+start with an unknown flag and contain none of the words above still start the app: the OS or a tool that launches
+the app may pass its own, and refusing them would keep the app from starting.
+
+The arguments are handled at the top of `main`, before the app is built. Past that point a second process is
+caught by the single-instance check and only makes the running app show its launcher. A command-line request
+therefore creates no window, tray icon, hotkey or folder watch, and does not contact the running app.
+
+### check
+
+```
+$ /Applications/Flintkey.app/Contents/MacOS/flintkey-desktop check
+/Users/me/.config/flintkey: 41 command files
+commands/deploy-blog.yaml: hotkey `ctrl+alt+cmd+d` is already used by `build-blog`
+settings.yaml: line 3, column 12: unknown display `left` (expected one of: cursor, primary)
+2 problems
+```
+
+- The first line names the folder that was read (so `FLINTKEY_CONFIG_DIR` is visible) and the number of files in
+  `commands/` that were read as commands, valid or not. A folder that does not exist is reported as
+  `the folder does not exist`; it is still an empty configuration without problems, as it is for the app. If the
+  path is something other than a folder, that is the one problem reported.
+- Then the problems, worded as in the launcher's error band and in the same order: hotkeys first, then
+  `settings.yaml`, the command files, and icons. The last line is the count, or `no problems`.
+- Exit status: `0` no problems, `1` problems, `2` the check could not be done (wrong arguments, no home directory)
+  or its result could not be written to standard output. A reader that closes the pipe early is not a failure.
+- It reads the files through the same code as the app (`Session`, `hotkeys::wanted`) for this machine's OS, so it
+  reports what the app would report when started here. As in the app, the hotkeys of commands that are disabled or
+  for another OS are not looked at.
+- It writes nothing (not even a missing configuration folder, which the app creates when it starts), runs no
+  command, does not resolve secrets, and does not read the Applications folders. Besides the configuration it
+  reads the usage counts, which the shared loading code reads; they do not affect the result.
+- It cannot tell whether the OS accepts a hotkey: that only shows when the app registers it. Another application
+  may hold it, or the OS may have no such key (macOS has none beyond F20, so `f21` to `f24` pass the check and then
+  fail to register). It does not warn about shortcuts macOS uses itself either; the settings window does.
+- An icon value is checked for being allowed, not for its image existing or loading.
+
+The CLI of the core (`examples/flintkey.rs`) has no `check`: hotkeys are validated by the desktop app, so a check
+there would pass files that the app then reports.
+
+## Agent skill
+
+`skills/flintkey/SKILL.md` teaches an AI coding agent to read and write the configuration files directly: where they
+are, the keys and rules of each file, the format the app writes for new files, how to verify with `check`, and what
+to be careful about (a saved change is live at once; hotkeys are global; scripts run later with the user's rights;
+secrets stay references). It is installed with `npx skills add cyberneura/flintkey --skill flintkey`.
+
+The skill repeats facts from this document and the code. It is not checked by any test, so a change to one of those
+facts must change the skill too.
 
 ## Widgets (planned)
 

@@ -72,6 +72,8 @@ pub struct Session {
     settings: Settings,
     settings_problems: Vec<String>,
     commands: Vec<StoredCommand>,
+    /// How many command files were read, usable or not, whether or not this machine lists them.
+    command_files: usize,
     command_problems: Vec<String>,
     icon_config: IconConfig,
     icon_problems: Vec<String>,
@@ -142,6 +144,7 @@ impl Session {
             settings: Settings::default(),
             settings_problems: Vec::new(),
             commands: Vec::new(),
+            command_files: 0,
             command_problems: Vec::new(),
             icon_config: IconConfig::default(),
             icon_problems: Vec::new(),
@@ -157,15 +160,13 @@ impl Session {
         }
     }
 
-    /// Searches `folders` for apps instead of the system's Applications folders.
-    #[cfg(test)]
+    /// Searches `folders` for apps instead of the system's Applications folders. With none, no folder is read.
     pub fn with_app_folders(mut self, folders: Vec<PathBuf>) -> Self {
         self.app_folders = folders;
         self
     }
 
-    /// Leaves out the built-in commands, so a test sees only its own commands and apps.
-    #[cfg(test)]
+    /// Leaves out the built-in commands, so only the command files and the apps are left.
     pub fn without_system(mut self) -> Self {
         self.system.clear();
         self
@@ -245,6 +246,7 @@ impl Session {
         self.apps = read.apps;
         match read.commands {
             Ok(loaded) => {
+                self.command_files = loaded.commands.len() + loaded.broken.len();
                 self.commands = loaded
                     .commands
                     .into_iter()
@@ -266,6 +268,7 @@ impl Session {
                 }
             }
             Err(error) => {
+                self.command_files = 0;
                 self.commands.clear();
                 self.command_problems.push(format!("commands: {error}"));
             }
@@ -380,6 +383,12 @@ impl Session {
             .filter(|&index| !empty || index < commands)
             .map(|index| row(&self.entries[index], &self.entry_icons[index]))
             .collect()
+    }
+
+    /// How many files in `commands` were read as command files, including broken ones and those this machine does
+    /// not list (disabled, or for another OS).
+    pub fn command_files(&self) -> usize {
+        self.command_files
     }
 
     /// (id, hotkey) of the commands that have a hotkey, in id order.

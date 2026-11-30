@@ -1,0 +1,262 @@
+---
+name: flintkey
+description: Read and write the configuration of Flintkey, a keyboard launcher - the command files in ~/.config/flintkey/commands, settings.yaml and icons.yaml - and check the result with the app's `check` command. Use when the user wants to add, change, disable, remove or look up a Flintkey command, keyword, hotkey, icon or setting, or mentions Flintkey or ~/.config/flintkey. Not for developing Flintkey itself.
+---
+
+# Editing Flintkey's configuration
+
+Flintkey ( https://github.com/cyberneura/flintkey ) is a keyboard launcher. All of its configuration is plain YAML
+files, so there is nothing to operate in the app: read and write the files below with your normal file tools.
+
+**The running app applies a change about a third of a second after you save it.** There is no reload step, and no
+chance to review before it takes effect. Read "What can go wrong" before writing.
+
+## Where things are
+
+```
+~/.config/flintkey/            the same on every OS (%USERPROFILE%\.config\flintkey on Windows)
+├── settings.yaml              optional; defaults apply without it
+├── icons.yaml                 optional; named icons and tag icons
+├── icons/                     optional; images that icon values name by relative path
+└── commands/
+    ├── open-github.yaml       one command per file; the file name without .yaml is the command's id
+    └── deploy-blog.yaml
+```
+
+- If the environment variable `FLINTKEY_CONFIG_DIR` is set, that folder is used instead. `flintkey-desktop check`
+  (below) prints the folder it read, which settles the question.
+- The folder is often a Git checkout, or a symlink to one. Do not commit or push unless asked.
+- Usage counts and cached icons live in `~/.local/state/flintkey/` (`%LOCALAPPDATA%\flintkey\` on Windows). That is
+  the app's own state: leave it alone.
+
+Only `*.yaml` files directly in `commands/` are commands. A `.yml` file, a file whose name starts with `.`, and
+anything in a subfolder is ignored without a message, so a command saved under such a name never appears.
+
+## Command files
+
+```yaml
+title: Deploy blog
+keyword: deploy
+hotkey: ctrl+alt+cmd+d
+type: script
+run: fab deploy
+cwd: ~/workspace/blog
+env:
+  GITHUB_TOKEN: op://Private/GitHub/token
+pin: true
+icon: blog.png
+tags:
+  - blog
+when:
+  os:
+    - macos
+    - linux
+```
+
+Keys of every command:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `title` | yes | The name shown in the list |
+| `type` | yes | `url`, `app`, `script` or `terminal` |
+| `enabled` | | `false` turns the command off without deleting the file: not listed, hotkey not registered. Default `true` |
+| `keyword` | | A short word that ranks the command first when typed exactly. One string, or a list for aliases |
+| `hotkey` | | A global shortcut that runs the command without opening the launcher |
+| `pin` | | `true` lists the command first while the input is empty |
+| `icon` | | See "Icons" |
+| `tags` | | Labels for grouping in the settings window, and for tag icons. One string or a list. Not searched |
+| `when.os` | | The OSes the command exists on: `macos`, `windows`, `linux`. One string or a list. All when omitted |
+
+Keys per `type`. A key of another type is an error (`cwd` with `type: url`, for example):
+
+| `type` | Keys | What running it does |
+|---|---|---|
+| `url` | `url` (required) | Opens the URL. It needs a scheme; custom ones such as `obsidian://` work |
+| `app` | `app` (required), `args` | Opens an app by name or path. `args` is a list of strings |
+| `script` | `run` (required), `cwd`, `env` | Runs `run` in the user's login shell (PowerShell on Windows). The output is discarded and the launcher does not wait |
+| `terminal` | `run` (required), `cwd` | Opens a terminal window and runs `run` in it. macOS and Windows only |
+
+A leading `~/` in `cwd` and `app` is the home directory.
+
+What makes a file invalid (the whole command is then missing from the launcher, and the app shows the reason):
+
+- an unknown key, or a value of the wrong shape
+- a missing `title` or `type`, or a missing required key of the type
+- an empty `title`, `keyword`, `hotkey`, `icon`, `tags`, `url`, `app`, `run` or `cwd`
+- the same word twice in `keyword` or in `tags`
+- a `url` without a scheme, an unknown `type` or OS name
+- an `env` name that is empty or contains `=`
+- an empty file
+
+One invalid file does not affect the other commands.
+
+### Hotkeys
+
+Modifiers and one key joined with `+`, in any case: `ctrl+alt+cmd+d`, `shift+cmd+f5`.
+
+- Modifiers: `ctrl`, `alt`, `shift`, `cmd` (the Windows key on Windows).
+- Keys: letters, digits, `space`, `enter`, `tab`, `escape`, `f1` to `f24` (macOS can register only up to `f20`),
+  `up` `down` `left` `right`, and symbols by name (`comma`, `slash`, `quote`, ...).
+- A command's hotkey needs a modifier, unless the key is an F key.
+- The launcher's own hotkey is `hotkey` in `settings.yaml` (`alt+space` when not set). A command that asks for the
+  same combination does not get it.
+- When two commands ask for the same combination, the one whose id sorts first gets it. Spelling does not matter:
+  `Ctrl+Alt+C` and `ctrl+alt+KeyC` are the same.
+
+Before giving a command a hotkey, look at the ones in use: `grep -rn '^hotkey:' ~/.config/flintkey/commands
+~/.config/flintkey/settings.yaml`.
+
+### Secrets
+
+An `env` value of a `script` command may be a 1Password reference, `op://<vault>/<item>/<field>`. Flintkey resolves
+it with the 1Password CLI at the moment the command runs.
+
+Write only the reference. Never write a secret's value into a command file, and do not resolve references yourself.
+
+## settings.yaml
+
+```yaml
+hotkey: alt+space
+window:
+  display: cursor
+  opacity: 95
+terminal:
+  app: terminal
+```
+
+| Key | Default | Values |
+|---|---|---|
+| `hotkey` | `alt+space` | The shortcut that opens the launcher |
+| `window.display` | `cursor` | `cursor` (the screen with the mouse pointer) or `primary` |
+| `window.opacity` | `95` | Opacity of the launcher background in percent, `30` to `100` |
+| `terminal.app` | the OS's own | What `type: terminal` opens: `terminal` or `astragal` (macOS), `windows-terminal` (Windows) |
+
+Every key is optional. An unknown key is an error. While `settings.yaml` is invalid the running app keeps the last
+settings it could read.
+
+## Icons
+
+Each row shows the first of these that loads: the command's `icon`, then the site's favicon (`type: url`) or the
+app's icon (`type: app`), then the icon of the command's first tag that has one, then a built-in icon for the type.
+So most commands need no `icon` at all.
+
+An icon value, in a command's `icon` or for a tag in `icons.yaml`, is one of:
+
+| Written as | Meaning |
+|---|---|
+| `https://...` or `http://...` | An image on the web |
+| `/full/path.png`, `~/path.png` | A file anywhere |
+| a name defined in `icons.yaml` | That icon. A name is looked up before a path |
+| anything else (`work.png`, `sites/docs.svg`) | A file in `~/.config/flintkey/icons/`. `..` is refused |
+
+`icons.yaml`:
+
+```yaml
+icons:
+  - name: work
+    path: work/briefcase.svg
+  - name: wiki
+    url: https://wiki.example.com/logo.png
+tags:
+  work: work
+  web: globe.png
+```
+
+Each entry of `icons` needs a `name` and exactly one of `path` (a path as above, not another name) and `url`. `tags`
+maps a tag to an icon value. Images may be PNG, JPEG, GIF, WebP, ICO, BMP or SVG, up to 2 MB.
+
+## How to write the files
+
+The folder is meant to be shared with Git, and the app itself changes only the lines whose meaning changed. Do the
+same, so that your edit is the only thing in the diff.
+
+**Changing a file:** edit the lines that need to change. Keep the comments, the blank lines, the quoting and the
+order of the keys. Do not reformat or rewrite the file.
+
+**Creating a file:** use the format the app writes: UTF-8, 2 spaces of indentation, LF line ends, a newline at the
+end, list items indented under their key, and the keys in this order, leaving out those that are not needed:
+
+`title`, `enabled`, `keyword`, `hotkey`, `type`, then the keys of the type (`url` | `app`, `args` | `run`, `cwd`,
+`env`), `pin`, `icon`, `tags`, `when`
+
+- Write `enabled` only as `enabled: false`, and `pin` only as `pin: true`.
+- Write a single keyword as a string (`keyword: deploy`) and several as a list.
+- Name the file after what the command does, in lower case with hyphens (`open-github.yaml`). An id may not start
+  with `.` or contain `/`, `\` or `:`.
+- No key stores a position in the list. The launcher ranks by keyword, match, `pin` (while the input is empty) and
+  use.
+
+**Removing a command:** delete its file, or set `enabled: false` to keep it for later.
+
+Values are read as YAML 1.2, so `title: no` and `keyword: on` are strings and need no quotes.
+
+## Check what you wrote
+
+The app shows problems in a band at the bottom of the launcher, which you cannot see. Ask the app's binary instead:
+
+```shell
+/Applications/Flintkey.app/Contents/MacOS/flintkey-desktop check
+```
+
+```
+/Users/me/.config/flintkey: 41 command files
+commands/deploy-blog.yaml: hotkey `ctrl+alt+cmd+d` is already used by `build-blog`
+settings.yaml: line 3, column 12: unknown display `left` (expected one of: cursor, primary)
+commands/open-wiki.yaml: line 2, column 7: type `url` needs `url`
+3 problems
+```
+
+- The first line is the folder that was read and the number of command files found in it. If your new file is not
+  counted, it has a name that is ignored. A folder that does not exist is reported as such.
+- Then one line per problem, exactly as the app words it, and the count, or `no problems`.
+- Exit status `0`: no problems. `1`: problems. `2`: nothing was checked (an unknown command, for example).
+- It checks `settings.yaml`, `icons.yaml` and `commands/*.yaml`. It writes nothing, runs no command, does not ask
+  1Password for anything, and does not start the app or show its window, whether or not Flintkey is running.
+- Run the binary inside the app bundle directly. `open -a Flintkey --args check` returns no output.
+- **`check` exists from Flintkey 0.13.0.** An older binary takes any argument as a normal start: it shows the
+  launcher over whatever the user is doing and, if Flintkey was not running, never returns. So read the version
+  without running the binary first, and skip the check if it is older:
+  `defaults read /Applications/Flintkey.app/Contents/Info CFBundleShortVersionString`
+- From 0.13.0, `flintkey-desktop --help` lists what the binary accepts. `check` must be the only argument; with
+  anything else, or with a word the binary does not know, it refuses with exit status `2` instead of starting the
+  app.
+- On Windows the binary is `flintkey-desktop.exe` in the folder Flintkey was installed to. `check` there has not
+  been tried on a real machine; the output may only arrive when it is captured or redirected.
+
+What `check` cannot tell you:
+
+- Whether the OS accepts a hotkey: another application may already use it, or the key cannot be registered on
+  this OS. Only the running app finds that out, when it registers it.
+- Whether an icon's image exists and loads.
+- Whether a hotkey is one macOS uses itself (`cmd+space` for Spotlight, `ctrl+space` for input sources). Avoid them.
+- Whether the command does what was meant: that the app, the folder in `cwd` or the 1Password item exists.
+- Hotkeys of commands that are disabled or are for another OS. The app does not look at those either, so a clash
+  only shows once the command is enabled, or on the other machine.
+
+Fix what it reports and run it again until it prints `no problems`. If the binary is not there, the files are still
+the whole configuration: reread what you wrote against the rules above, and tell the user it was not checked.
+
+## What can go wrong
+
+- **A change is live at once.** A hotkey you add starts working, in every application, a moment after you save.
+  Choose a combination with at least two modifiers, and never one the user did not ask for.
+- **Changing `hotkey` in `settings.yaml` changes how the launcher is opened.** Do that only when asked, and say what
+  the new one is.
+- **`script` and `terminal` commands run later, when the user picks them**, with the user's own rights. Show the user
+  exactly what you put in `run`, `cwd` and `env`. Do not add a command that was not asked for.
+- **Do not run commands to try them.** Nothing here needs it, and the core's developer tool (`flintkey run <id>`)
+  really runs the command and can ask to unlock 1Password. `check` is the way to verify.
+- **Do not put the same hotkey on two commands** expecting the second to replace the first: the first id keeps it,
+  and the other is reported as a problem.
+- On macOS, installed apps, System Settings and its panes, the screen saver, locking, restarting and logging out are
+  already in the launcher without any file. Add a command for an app only to give it a keyword, a hotkey or
+  arguments.
+
+After writing, tell the user which files you created or changed, what each command runs, and what `check` printed.
+
+## For work on Flintkey itself
+
+The source is the reference when this text and the app disagree: `crates/flintkey-core/src/command.rs` (command
+files), `settings.rs`, `icon.rs`, `store.rs` (which files are read) and `document.rs` (the format of new files); and
+in `apps/desktop/src-tauri/src/`, `hotkeys.rs` (hotkey rules), `watch.rs` (what a change is) and `cli.rs` (`check`).
+The specification is `docs/design.md`.

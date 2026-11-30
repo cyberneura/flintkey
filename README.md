@@ -43,6 +43,47 @@ tags: [personal]                            # for grouping in the settings UI
 
 One command per file. `type` is `url` / `app` / `script` / `terminal`.
 
+## Checking the settings
+
+The app shows problems in the settings at the bottom of the launcher. The same list is available from the command
+line, without starting the app or showing a window:
+
+```shell
+/Applications/Flintkey.app/Contents/MacOS/flintkey-desktop check
+```
+
+```
+/Users/me/.config/flintkey: 41 command files
+commands/deploy-blog.yaml: hotkey `ctrl+alt+cmd+d` is already used by `build-blog`
+settings.yaml: line 3, column 12: unknown display `left` (expected one of: cursor, primary)
+2 problems
+```
+
+The exit status is `0` when there are no problems and `1` when there are. It only reads: it writes nothing and runs
+no command. `--help` describes it. On Windows the binary is `flintkey-desktop.exe` in the
+install folder; `check` has not been tried there on a real machine.
+
+## Agent skill
+
+The repository ships a skill that teaches an AI coding agent how to read and write these files: where they are,
+what a command file may contain, the format to write so that Git diffs stay small, how to check the result with
+`check`, and what to be careful about (a saved change is live at once, and a hotkey works in every application).
+
+| Skill | What it covers |
+|---|---|
+| [`flintkey`](skills/flintkey/SKILL.md) | Command files, `settings.yaml`, `icons.yaml`, and checking them |
+
+It is a plain `skills/<name>/SKILL.md` directory, so any tool that reads that layout can install it. With
+`npx skills` (Claude Code, Codex, Cursor, OpenCode, …):
+
+```shell
+npx skills add cyberneura/flintkey --list               # see what the repository offers
+npx skills add cyberneura/flintkey --skill flintkey     # into ./<agent>/skills (this project)
+npx skills add cyberneura/flintkey --skill flintkey -g  # into ~/<agent>/skills (all projects)
+```
+
+Installing the skill does not install Flintkey; see [Installing](#installing) for that.
+
 ## Development
 
 ```shell
@@ -103,6 +144,7 @@ registered without an error (Flintkey cannot detect the overlap). Disable the Al
 | `crates/flintkey-core` | Core that does not depend on a rendering engine |
 | `apps/desktop` | Desktop app (Tauri 2 + Svelte 5 + Tailwind 4) |
 | `docs` | Design |
+| `skills` | The skill for AI coding agents that edit the settings |
 | `spikes` | Experiments behind design decisions (YAML editing, UI engine comparison). Not part of the product |
 
 ## License
