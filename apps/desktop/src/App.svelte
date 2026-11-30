@@ -26,6 +26,8 @@
   interface View extends Refreshed {
     notices: string[];
     config_dir: string;
+    /** Background opacity in percent. */
+    opacity: number;
     showing: number;
   }
 
@@ -37,6 +39,7 @@
   let configProblems = $state<string[]>([]);
   const problems = $derived([...notices, ...configProblems]);
   let configDir = $state('');
+  let opacity = $state(95);
   let input: HTMLInputElement | undefined = $state();
   let list: HTMLUListElement | undefined = $state();
   /** Image URL (or `failed`) by icon, filled in as icons arrive. */
@@ -92,6 +95,7 @@
     notices = opened.notices;
     configProblems = opened.problems;
     configDir = opened.config_dir;
+    opacity = opened.opacity;
   }
 
   /** The commands and apps were loaded again: search for the text typed so far in the new list. */
@@ -218,7 +222,8 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="flex h-screen w-screen flex-col p-5 select-none" onmousedown={onBackdropMousedown}>
   <div
-    class="flex max-h-full flex-col overflow-hidden rounded-2xl border border-zinc-600/60 bg-zinc-900/95 text-zinc-100 shadow-xl"
+    class="flex max-h-full flex-col overflow-hidden rounded-2xl border border-zinc-600/60 text-zinc-100 shadow-xl"
+    style:background-color="rgb(24 24 27 / {opacity}%)"
   >
     <input
       bind:this={input}

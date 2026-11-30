@@ -338,7 +338,8 @@ terminal:
 |---|---|---|
 | `hotkey` | `alt+space` | The global shortcut that shows the launcher |
 | `window.display` | `cursor` | `cursor` / `primary` |
-| `terminal.app` | OS default | `terminal` (Terminal.app on macOS) / `windows-terminal` |
+| `window.opacity` | `95` | Opacity of the launcher background in percent, `30` to `100` |
+| `terminal.app` | OS default | `terminal` (Terminal.app on macOS) / `astragal` (macOS) / `windows-terminal` |
 
 If the file is missing or empty, the defaults are used.
 
@@ -385,7 +386,7 @@ Reading uses `serde-saphyr`, and in-place editing uses `yaml-edit`.
 | `url` | Passed to the OS (`open`) | Passed to the OS | Passed to the OS |
 | `app` | `open -a <app> [--args ...]` | Without arguments, passed to the OS. With arguments, launched directly | Launched directly |
 | `script` | `$SHELL -l -c <run>` | `powershell.exe -NoProfile -Command <run>` | `$SHELL -l -c <run>` |
-| `terminal` | Terminal.app (AppleScript) | `wt.exe [-d <cwd>] powershell.exe -NoExit -Command <run>` | Not supported |
+| `terminal` | Terminal.app (AppleScript), or `astragal --working-directory <cwd or home> -e <run>` | `wt.exe [-d <cwd>] powershell.exe -NoExit -Command <run>` | Not supported |
 
 - A leading `~` in `cwd` and `app` is expanded to the home directory (`app` is passed without going through a shell).
 - On macOS, scripts get `/opt/homebrew/bin` and `/usr/local/bin` prepended to `PATH` if they are missing.
@@ -394,6 +395,8 @@ Reading uses `serde-saphyr`, and in-place editing uses `yaml-edit`.
 - `-l` is added only for zsh / bash / fish / ksh.
 - The command line is passed to Terminal.app as an AppleScript argument (not embedded in the source).
   If Terminal was not running, the empty window it opens at launch is used.
+- Astragal is run through the command-line tool in `/Applications/Astragal.app`; `run` is one `-e` argument, so
+  Astragal's shell receives it as is. An Astragal installed elsewhere is not found.
 - Running does not wait for the command to finish.
 
 Limitations:
@@ -617,7 +620,11 @@ it inline before any stylesheet loads.
 
 ### General
 
-- Launcher hotkey, display (`cursor` / `primary`) and terminal app.
+- Launcher hotkey, display (`cursor` / `primary`), background opacity and terminal app.
+- Start at login: a checkbox that changes the OS login item at once (a LaunchAgent in `~/Library/LaunchAgents` on
+  macOS, the `Run` registry key on Windows). It is not stored in `settings.yaml`. The checkbox shows whether
+  that item exists; turning Flintkey off under System Settings > Login Items on macOS leaves the item in place, so
+  the checkbox stays on.
 - Saving registers the hotkeys again at once; a hotkey that cannot be registered is shown as a problem.
 
 ### Hotkey picker

@@ -6,12 +6,18 @@ use serde::Deserialize;
 use serde_saphyr::Spanned;
 
 pub const DEFAULT_HOTKEY: &str = "alt+space";
+/// The launcher background is slightly see-through unless the settings say otherwise.
+pub const DEFAULT_OPACITY: u8 = 95;
+/// Below this the results become hard to read over a busy screen.
+pub const MIN_OPACITY: u8 = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Global shortcut that shows the launcher, e.g. `alt+space`.
     pub hotkey: String,
     pub display: Display,
+    /// Opacity of the launcher background in percent, `MIN_OPACITY..=100`.
+    pub opacity: u8,
     /// `None` uses the OS default terminal.
     pub terminal: Option<TerminalApp>,
 }
@@ -46,6 +52,7 @@ impl Default for Settings {
         Self {
             hotkey: DEFAULT_HOTKEY.to_string(),
             display: Display::default(),
+            opacity: DEFAULT_OPACITY,
             terminal: None,
         }
     }
@@ -63,6 +70,7 @@ struct RawSettings {
 #[serde(deny_unknown_fields)]
 struct RawWindow {
     display: Option<Spanned<String>>,
+    opacity: Option<Spanned<i64>>,
 }
 
 #[derive(Deserialize)]
@@ -92,7 +100,19 @@ pub fn parse_settings(source: &str) -> Result<Settings, Vec<Diagnostic>> {
             settings.hotkey = hotkey.value;
         }
     }
-    if let Some(display) = raw.window.and_then(|window| window.display) {
+    let (display, opacity) = raw
+        .window
+        .map_or((None, None), |window| (window.display, window.opacity));
+    if let Some(opacity) = opacity {
+        match u8::try_from(opacity.value) {
+            Ok(percent) if (MIN_OPACITY..=100).contains(&percent) => settings.opacity = percent,
+            _ => problems.push(problem_at(
+                &opacity,
+                format!("`opacity` must be a percentage from {MIN_OPACITY} to 100"),
+            )),
+        }
+    }
+    if let Some(display) = display {
         match Display::from_name(&display.value) {
             Some(found) => settings.display = found,
             None => problems.push(problem_at(
@@ -141,6 +161,7 @@ mod tests {
                 Settings {
                     hotkey: "alt+space".into(),
                     display: Display::Cursor,
+                    opacity: DEFAULT_OPACITY,
                     terminal: None
                 }
             );
@@ -150,7 +171,8 @@ mod tests {
     #[test]
     fn every_key_is_read() {
         // Arrange
-        let source = "hotkey: ctrl+shift+k\nwindow:\n  display: primary\nterminal:\n  app: windows-terminal\n";
+        let source =
+            "hotkey: ctrl+shift+k\nwindow:\n  display: primary\n  opacity: 100\nterminal:\n  app: windows-terminal\n";
 
         // Act
         let settings = parse_settings(source).unwrap();
@@ -161,6 +183,7 @@ mod tests {
             Settings {
                 hotkey: "ctrl+shift+k".into(),
                 display: Display::Primary,
+                opacity: 100,
                 terminal: Some(TerminalApp::WindowsTerminal)
             }
         );
@@ -177,6 +200,29 @@ mod tests {
         // Assert
         assert_eq!(settings.display, Display::Primary);
         assert_eq!(settings.hotkey, DEFAULT_HOTKEY);
+    }
+
+    #[test]
+    fn opacity_outside_the_range_is_reported() {
+        for source in [
+            "window:\n  opacity: 29\n",
+            "window:\n  opacity: 101\n",
+            "window:\n  opacity: -5\n",
+        ] {
+            // Act
+            let problems: Vec<String> = parse_settings(source)
+                .unwrap_err()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+
+            // Assert
+            assert_eq!(
+                problems,
+                vec!["line 2, column 12: `opacity` must be a percentage from 30 to 100"],
+                "{source}"
+            );
+        }
     }
 
     #[test]
@@ -197,7 +243,7 @@ mod tests {
             [
                 "line 1, column 9: `hotkey` must not be empty",
                 "line 3, column 12: unknown display `left` (expected one of: cursor, primary)",
-                "line 5, column 8: unknown terminal `konsole` (expected one of: terminal, windows-terminal)",
+                "line 5, column 8: unknown terminal `konsole` (expected one of: terminal, astragal, windows-terminal)",
             ]
         );
     }

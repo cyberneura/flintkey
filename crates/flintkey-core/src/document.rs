@@ -5,7 +5,7 @@
 //! changing one setting gives a one-line Git diff.
 
 use crate::command::{Action, Command, TYPE_KEYS, parse_command};
-use crate::settings::{Settings, parse_settings};
+use crate::settings::{DEFAULT_OPACITY, Settings, parse_settings};
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use std::collections::BTreeMap;
@@ -17,6 +17,7 @@ use yaml_edit::{Document, Mapping, ScalarValue, YamlValue};
 enum Node {
     Text(String),
     Flag(bool),
+    Number(i64),
     List(Vec<String>),
     Map(BTreeMap<String, String>),
     Table(Fields),
@@ -105,6 +106,7 @@ impl Serialize for Node {
         match self {
             Node::Text(text) => serializer.serialize_str(text),
             Node::Flag(flag) => serializer.serialize_bool(*flag),
+            Node::Number(number) => serializer.serialize_i64(*number),
             Node::List(items) => items.serialize(serializer),
             Node::Map(map) => map.serialize(serializer),
             Node::Table(fields) => Ordered(fields).serialize(serializer),
@@ -132,12 +134,14 @@ pub struct Updated {
 
 /// The keys of `settings.yaml`. Unlike commands, every key is written, so a new file shows what can be set.
 fn settings_fields(settings: &Settings) -> Fields {
+    let mut window: Fields = vec![("display", Node::Text(settings.display.name().to_string()))];
+    // Only when changed, so files written before this key existed do not gain it when another key is saved.
+    if settings.opacity != DEFAULT_OPACITY {
+        window.push(("opacity", Node::Number(settings.opacity.into())));
+    }
     let mut out: Fields = vec![
         ("hotkey", Node::Text(settings.hotkey.clone())),
-        (
-            "window",
-            Node::Table(vec![("display", Node::Text(settings.display.name().to_string()))]),
-        ),
+        ("window", Node::Table(window)),
     ];
     if let Some(app) = settings.terminal {
         out.push((
@@ -335,6 +339,7 @@ fn to_yaml(node: &Node) -> YamlValue {
     match node {
         Node::Text(text) => YamlValue::Scalar(ScalarValue::string(text)),
         Node::Flag(flag) => YamlValue::Scalar(ScalarValue::from(*flag)),
+        Node::Number(number) => YamlValue::Scalar(ScalarValue::from(*number)),
         Node::List(items) => YamlValue::Sequence(
             items
                 .iter()

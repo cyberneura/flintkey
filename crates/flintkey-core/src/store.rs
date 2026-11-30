@@ -675,6 +675,7 @@ mod tests {
         let settings = Settings {
             hotkey: "cmd+space".into(),
             display: Display::Primary,
+            opacity: 100,
             terminal: Some(crate::launch::TerminalApp::Terminal),
         };
 
@@ -685,9 +686,32 @@ mod tests {
         assert_eq!(saved, Saved::Created);
         assert_eq!(
             store.read_settings_source().unwrap(),
-            "hotkey: cmd+space\nwindow:\n  display: primary\nterminal:\n  app: terminal\n"
+            "hotkey: cmd+space\nwindow:\n  display: primary\n  opacity: 100\nterminal:\n  app: terminal\n"
         );
         assert_eq!(store.load_settings().unwrap(), Ok(settings));
+    }
+
+    #[test]
+    fn changing_only_the_opacity_edits_that_line_and_keeps_comments() {
+        // Arrange
+        let (_dir, store) = store();
+        write(
+            &store,
+            "settings.yaml",
+            "# mine\nwindow:\n  display: cursor   # follow the pointer\n  opacity: 95\n",
+        );
+        let mut settings = store.load_settings().unwrap().unwrap();
+        settings.opacity = 100;
+
+        // Act
+        let saved = store.save_settings(&settings).unwrap();
+
+        // Assert
+        assert_eq!(saved, Saved::Edited);
+        assert_eq!(
+            store.read_settings_source().unwrap(),
+            "# mine\nwindow:\n  display: cursor   # follow the pointer\n  opacity: 100\n"
+        );
     }
 
     #[test]
@@ -708,7 +732,9 @@ mod tests {
         assert_eq!(first, Saved::Unchanged);
         assert_eq!(second, Saved::Edited);
         assert_eq!(store.load_settings().unwrap(), Ok(moved));
-        assert!(store.read_settings_source().unwrap().starts_with("hotkey: alt+space\n"));
+        let text = store.read_settings_source().unwrap();
+        assert!(text.starts_with("hotkey: alt+space\n"), "{text}");
+        assert!(!text.contains("opacity"), "an unchanged opacity was written: {text}");
     }
 
     #[test]

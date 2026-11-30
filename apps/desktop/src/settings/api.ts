@@ -4,6 +4,7 @@ import type { Os } from '../lib/hotkey';
 export interface SettingsForm {
   hotkey: string;
   display: string;
+  opacity: number;
   terminal: string | null;
 }
 
@@ -105,6 +106,8 @@ export const api = {
   commandDelete: (id: string) => invoke<void>('command_delete', { id }),
   commandSetEnabled: (id: string, enabled: boolean) => invoke<void>('command_set_enabled', { id, enabled }),
   commandTry: (id: string) => invoke<void>('command_try', { id }),
+  launchAtLogin: () => invoke<boolean>('launch_at_login'),
+  launchAtLoginSet: (enabled: boolean) => invoke<boolean>('launch_at_login_set', { enabled }),
   reveal: (id: string | null) => invoke<void>('reveal', { id }),
   openKeyboardSettings: () => invoke<void>('open_keyboard_settings'),
 };

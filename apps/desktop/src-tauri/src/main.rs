@@ -98,6 +98,8 @@ struct View {
     notices: Vec<String>,
     problems: Vec<String>,
     config_dir: String,
+    /// `window.opacity` from the settings, in percent.
+    opacity: u8,
     /// The number of the current showing. The page attaches it to run requests.
     showing: u64,
 }
@@ -116,11 +118,16 @@ struct Refreshed {
 fn open_session(state: State<'_, AppState>, query: String) -> View {
     let notices = std::mem::take(&mut *state.notices.lock().unwrap());
     let Refreshed { rows, problems } = refreshed(&state, &query);
+    let (config_dir, opacity) = {
+        let session = state.session.lock().unwrap();
+        (session.config_dir().display().to_string(), session.settings().opacity)
+    };
     View {
         rows,
         notices,
         problems,
-        config_dir: state.session.lock().unwrap().config_dir().display().to_string(),
+        config_dir,
+        opacity,
         showing: state.showing.lock().unwrap().id(),
     }
 }
@@ -719,6 +726,7 @@ fn main() {
                 })
                 .build(),
         )
+        .plugin(tauri_plugin_autostart::Builder::new().build())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             focus_log,
@@ -743,6 +751,8 @@ fn main() {
             settings_ui::command_set_enabled,
             settings_ui::command_try,
             settings_ui::reveal,
+            settings_ui::launch_at_login,
+            settings_ui::launch_at_login_set,
             settings_ui::open_keyboard_settings,
             settings_ui::open_settings,
         ])
