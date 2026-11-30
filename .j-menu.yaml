@@ -2,7 +2,7 @@ menu:
   - title: Tauri dev
     shell: pnpm -C apps/desktop tauri dev
 
-  - title: Local deploy (/Applications)
+  - title: Build and install locally
     shell: pnpm -C apps/desktop local-deploy
     help: Build, sign, notarize and staple the .app, then install it in /Applications.
 
