@@ -75,10 +75,12 @@ dependencies, regenerate `THIRD-PARTY-NOTICES.txt` with `scripts/generate-third-
   transparent or dark background (so it does not turn white if it appears before the page is drawn).
 - Do not put personal names, company names or other data from a real setup into tests and documents; use neutral
   examples (the project is open source).
-- `skills/flintkey/SKILL.md` repeats facts of the implementation, and agents act on what it says. When changing one
-  of them, change the skill in the same pull request: the keys and validation of command files, `settings.yaml` and
-  `icons.yaml`; which files are read and watched; the format of new files (`document.rs`); the hotkey rules; the
-  output, exit status and limits of `check`. Nothing fails when the text goes stale.
+- `skills/flintkey/SKILL.md` repeats facts of the implementation, and agents act on what it says. When adding or
+  changing a feature, update the skill in the same pull request: the keys and validation of command files,
+  `settings.yaml` and `icons.yaml`; how values typed after a keyword are put into the action (`params.rs`); which
+  files are read and watched; the format of new files (`document.rs`); the hotkey rules; the output, exit status and
+  limits of `check`. A new feature a user could ask an agent to set up belongs in the skill too. Nothing fails when
+  the text goes stale.
 - Arguments to the app's binary are handled in `cli.rs`, at the top of `main`. Past that point a second process only
   makes the running app show its launcher (single instance), so a command-line request must never reach
   `tauri::Builder`, and must not create the window, the tray, hotkeys, the folder watch or any file.
