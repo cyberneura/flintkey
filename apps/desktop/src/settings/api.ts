@@ -27,7 +27,8 @@ export interface CommandForm {
   enabled: boolean;
   keywords: string[];
   /** In order. A row with a blank name is not saved. */
-  params: { name: string; required: boolean }[];
+  /** `raw`: the value is put in as typed, without quoting or percent-encoding. */
+  params: { name: string; required: boolean; raw: boolean }[];
   /** Empty means none. */
   help: string;
   help_run: string;

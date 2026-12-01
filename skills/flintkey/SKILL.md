@@ -113,7 +113,7 @@ help_run: gh repo list example --limit 20
 `github` opens the organization, `github flintkey` the repository, `github flintkey issues` its issues.
 
 - Each item of `params` has `name` and, optionally, `required: true` (a command whose required value is missing does
-  not run). Names use ASCII letters, digits, `-` and `_`.
+  not run) and `raw: true` (see below; from Flintkey 0.15.0). Names use ASCII letters, digits, `-` and `_`.
 - The keyword is matched ignoring case, as the whole input or followed by whitespace (`gh` and `gh x` match, `ghx`
   does not). Avoid a keyword that is another command's keyword plus a space and more: `git log` is listed first only
   when typed exactly; with values after it (`git log main`), the `git` command can come first and take `log main`.
@@ -129,6 +129,9 @@ help_run: gh repo list example --limit 20
 - A missing optional value becomes nothing, not an empty argument: an `args` item made only of placeholders that got
   nothing is left out, and a `cwd` that ends up empty means no folder. Quotes written around it in `run` stay, so
   `"{name}"` gives an empty argument.
+- `raw: true` puts the value in as typed: not quoted in `run`, not percent-encoded in `url`. To pass the rest of the
+  line as separate arguments, make it the last parameter: `run: tool {args}` with `tool a b` runs `tool a b`.
+  The shell also reads `;`, `*`, quotes and `$(…)` in such a value, and `check` does not warn about it.
 - Only `{name}` of a declared parameter is replaced. `${name}` is shell syntax, `{}` and `{other}` stay as written,
   and in `run` a `{name}` escaped outside single quotes (`\{name}`, `` `{name} `` in PowerShell) stays as written too.
 - In `run`, do not put `{name}` inside `$(…)` within double quotes, backquotes, `$'…'`, `$((…))`, a here-document
@@ -229,7 +232,7 @@ end, list items indented under their key, and the keys in this order, leaving ou
 `title`, `enabled`, `keyword`, `params`, `hotkey`, `type`, then the keys of the type (`url` | `app`, `args` | `run`,
 `cwd`, `env`), `help`, `help_run`, `pin`, `icon`, `tags`, `when`
 
-- Write each item of `params` as `- name: x` with `required: true` under it only when it is required. Write a
+- Write each item of `params` as `- name: x`, with `required: true` and then `raw: true` under it only when set. Write a
   multi-line `help` as a block (`help: |`).
 - Write `enabled` only as `enabled: false`, and `pin` only as `pin: true`.
 - Write a single keyword as a string (`keyword: deploy`) and several as a list.
