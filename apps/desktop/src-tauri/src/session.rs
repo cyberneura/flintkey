@@ -3,13 +3,14 @@
 
 use flintkey_core::apps::{self, InstalledApp};
 use flintkey_core::icon::{self, ICONS_FILE, IconConfig, IconSource};
-use flintkey_core::launch::{self, Machine, Plan};
+use flintkey_core::launch::{self, Machine, Plan, Process};
 use flintkey_core::search::Searcher;
 use flintkey_core::settings::Settings;
 use flintkey_core::store::{LoadedCommands, Store, StoredCommand};
 use flintkey_core::usage::{USAGE_FILE, Usage};
-use flintkey_core::{Action, Os};
+use flintkey_core::{Action, Os, params};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "settings.yaml";
@@ -31,6 +32,33 @@ pub struct Row {
     /// The pictures to show, best first: the command's own icon, the site's favicon or the app's icon, then the
     /// icon of its tag. The page shows the first one that loads, or the icon of `kind` if none does.
     pub icons: Vec<IconRef>,
+    /// Values typed after the keyword, in order.
+    pub params: Vec<RowParam>,
+    /// Whether the command has `help` or `help_run`.
+    pub help: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RowParam {
+    pub name: String,
+    pub required: bool,
+}
+
+/// What showing a command's help takes. Built by [`Session::help`].
+pub struct HelpJob {
+    pub text: Option<String>,
+    pub output: HelpOutput,
+}
+
+pub enum HelpOutput {
+    None,
+    /// `help_run` already ran since the files were last read.
+    Known(Result<String, String>),
+    /// Run this, then hand the result to [`Session::remember_help`] with `reading`.
+    Run {
+        process: Process,
+        reading: u64,
+    },
 }
 
 /// One picture a row can show. The page passes it back to the `icon` command to get the image.
@@ -75,6 +103,8 @@ pub struct Session {
     /// How many command files were read, usable or not, whether or not this machine lists them.
     command_files: usize,
     command_problems: Vec<String>,
+    /// What [`params::warnings`] says about the command files, by file. They still load.
+    command_warnings: Vec<String>,
     icon_config: IconConfig,
     icon_problems: Vec<String>,
     app_folders: Vec<PathBuf>,
@@ -92,6 +122,8 @@ pub struct Session {
     reading_applied: u64,
     usage: Usage,
     searcher: Searcher,
+    /// The output of `help_run` by command id, for the files as last read.
+    help_outputs: HashMap<String, Result<String, String>>,
 }
 
 /// Reads the commands, usage counts and apps from disk. Built by [`Session::reading`].
@@ -146,6 +178,7 @@ impl Session {
             commands: Vec::new(),
             command_files: 0,
             command_problems: Vec::new(),
+            command_warnings: Vec::new(),
             icon_config: IconConfig::default(),
             icon_problems: Vec::new(),
             app_folders,
@@ -157,6 +190,7 @@ impl Session {
             reading_applied: 0,
             usage: Usage::default(),
             searcher: Searcher::default(),
+            help_outputs: HashMap::new(),
         }
     }
 
@@ -227,7 +261,10 @@ impl Session {
             return false;
         }
         self.reading_applied = read.number;
+        // The command or a script its help runs may have changed.
+        self.help_outputs.clear();
         self.command_problems.clear();
+        self.command_warnings.clear();
         self.icon_problems.clear();
         // A broken icons.yaml only costs the icons it defines, so it is not worth keeping the last good one.
         self.icon_config = match read.icons {
@@ -247,6 +284,16 @@ impl Session {
         match read.commands {
             Ok(loaded) => {
                 self.command_files = loaded.commands.len() + loaded.broken.len();
+                // Every valid file, whether or not this machine lists it: a warning is about what the file says.
+                self.command_warnings = loaded
+                    .commands
+                    .iter()
+                    .flat_map(|stored| {
+                        params::warnings(&stored.command)
+                            .into_iter()
+                            .map(move |warning| format!("commands/{}.yaml: {warning}", stored.id))
+                    })
+                    .collect();
                 self.commands = loaded
                     .commands
                     .into_iter()
@@ -299,6 +346,9 @@ impl Session {
                     title: installed.name.clone(),
                     enabled: true,
                     keywords: Vec::new(),
+                    params: Vec::new(),
+                    help: None,
+                    help_run: None,
                     hotkey: None,
                     pin: false,
                     icon: None,
@@ -372,6 +422,11 @@ impl Session {
             .collect()
     }
 
+    /// Things in the command files that are allowed but likely a mistake (see [`params::warnings`]).
+    pub fn warnings(&self) -> &[String] {
+        &self.command_warnings
+    }
+
     /// Returns the commands, built-in commands and apps matching `query`, best match first. An empty query lists
     /// only the commands: hundreds of apps would bury them.
     pub fn search(&mut self, query: &str) -> Vec<Row> {
@@ -399,21 +454,95 @@ impl Session {
             .collect()
     }
 
-    /// Plans how to run command `id`. Does not touch secrets.
-    pub fn plan(&self, id: &str, shell: Option<&str>, path: Option<&str>) -> Result<Plan, String> {
-        let stored = self
-            .entries
+    /// Plans how to run command `id` with the values typed after its keyword in `typed` (the launcher's input). Does
+    /// not touch secrets.
+    pub fn plan(&self, id: &str, typed: &str, shell: Option<&str>, path: Option<&str>) -> Result<Plan, String> {
+        let stored = self.entry(id)?;
+        let command = &stored.command;
+        let values = params::after_keyword(&command.keywords, typed)
+            .map(|rest| params::values(&command.params, rest))
+            .unwrap_or_default();
+        let action = params::bind(
+            &command.action,
+            &command.params,
+            &values,
+            params::Shell::of(self.os, shell),
+        )?;
+        launch::plan(&action, &self.machine(shell, path)).map_err(|error| error.to_string())
+    }
+
+    /// The help of command `id`, and whether its `help_run` still has to run. `None` when it has no help.
+    ///
+    /// `help_run` runs with the command's `cwd` and its environment variables, except secret references: help runs
+    /// as the user types, and must never ask to unlock 1Password.
+    pub fn help(&self, id: &str, shell: Option<&str>, path: Option<&str>) -> Result<Option<HelpJob>, String> {
+        let command = &self.entry(id)?.command;
+        if command.help.is_none() && command.help_run.is_none() {
+            return Ok(None);
+        }
+        let output = match (&command.help_run, self.help_outputs.get(id)) {
+            (None, _) => HelpOutput::None,
+            (Some(_), Some(known)) => HelpOutput::Known(known.clone()),
+            (Some(run), None) => {
+                let (cwd, env) = match &command.action {
+                    Action::Script { cwd, env, .. } => (cwd.clone(), env.clone()),
+                    Action::Terminal { cwd, .. } => (cwd.clone(), Default::default()),
+                    _ => (None, Default::default()),
+                };
+                let env = env
+                    .into_iter()
+                    .filter(|(_, value)| !flintkey_core::secrets::is_reference(value))
+                    .collect();
+                let helper = Action::Script {
+                    run: run.clone(),
+                    // A `cwd` made from a parameter has no value yet.
+                    cwd: cwd.filter(|cwd| {
+                        !command
+                            .params
+                            .iter()
+                            .any(|param| cwd.contains(&format!("{{{}}}", param.name)))
+                    }),
+                    env,
+                };
+                match launch::plan(&helper, &self.machine(shell, path)) {
+                    Ok(Plan::Spawn(process)) => HelpOutput::Run {
+                        process,
+                        reading: self.reading_applied,
+                    },
+                    Ok(Plan::Open { .. }) => HelpOutput::None,
+                    Err(error) => HelpOutput::Known(Err(error.to_string())),
+                }
+            }
+        };
+        Ok(Some(HelpJob {
+            text: command.help.clone(),
+            output,
+        }))
+    }
+
+    /// Keeps the output of `help_run` of `id` until the files are read again. Dropped if they were read again while
+    /// it ran (`reading` is what [`Session::help`] gave).
+    pub fn remember_help(&mut self, id: &str, reading: u64, output: Result<String, String>) {
+        if reading == self.reading_applied {
+            self.help_outputs.insert(id.to_string(), output);
+        }
+    }
+
+    fn entry(&self, id: &str) -> Result<&StoredCommand, String> {
+        self.entries
             .iter()
             .find(|stored| stored.id == id)
-            .ok_or_else(|| format!("`{id}` no longer exists"))?;
-        let machine = Machine {
+            .ok_or_else(|| format!("`{id}` no longer exists"))
+    }
+
+    fn machine<'a>(&'a self, shell: Option<&'a str>, path: Option<&'a str>) -> Machine<'a> {
+        Machine {
             os: self.os,
             home: &self.home,
             shell,
             path,
             terminal: self.settings.terminal,
-        };
-        launch::plan(&stored.command.action, &machine).map_err(|error| error.to_string())
+        }
     }
 
     /// Records one use of `id`. Rereads the file before writing so counts written by other processes are not lost.
@@ -439,6 +568,15 @@ fn row(stored: &StoredCommand, icons: &[IconRef]) -> Row {
         kind: command.action.type_name(),
         detail,
         icons: icons.to_vec(),
+        params: command
+            .params
+            .iter()
+            .map(|param| RowParam {
+                name: param.name.clone(),
+                required: param.required,
+            })
+            .collect(),
+        help: command.help.is_some() || command.help_run.is_some(),
     }
 }
 
@@ -517,6 +655,8 @@ mod tests {
                 icons: vec![IconRef::Favicon {
                     url: "https://example.com/".into()
                 }],
+                params: vec![],
+                help: false,
             }
         );
         assert_eq!(
@@ -574,6 +714,8 @@ mod tests {
                 kind: "app",
                 detail: calculator.clone(),
                 icons: vec![IconRef::App { path: calculator }],
+                params: vec![],
+                help: false,
             }]
         );
     }
@@ -586,7 +728,7 @@ mod tests {
         let id = session.search("calc")[0].id.clone();
 
         // Act
-        let plan = session.plan(&id, None, None);
+        let plan = session.plan(&id, "", None, None);
         session.record_use(&id).unwrap();
 
         // Assert
@@ -670,7 +812,7 @@ mod tests {
         assert_eq!(short[0].id, "system:settings");
         // On a Mac, the System Settings app itself is listed once, as the built-in command.
         assert_eq!(settings.iter().filter(|row| row.title == "System Settings").count(), 1);
-        let plan = session.plan("system:lock", None, None).unwrap();
+        let plan = session.plan("system:lock", "", None, None).unwrap();
         assert!(matches!(plan, Plan::Spawn(_)), "{plan:?}");
     }
 
@@ -1033,7 +1175,7 @@ mod tests {
         session.reload();
 
         // Act
-        let plan = session.plan("logs", None, None).unwrap();
+        let plan = session.plan("logs", "", None, None).unwrap();
 
         // Assert
         let Plan::Spawn(process) = plan else {
@@ -1053,7 +1195,7 @@ mod tests {
         session.reload();
 
         // Act
-        let result = session.plan("logs", None, None);
+        let result = session.plan("logs", "", None, None);
 
         // Assert
         let message = result.unwrap_err();
@@ -1087,7 +1229,7 @@ mod tests {
         session.reload();
 
         // Act
-        let result = session.plan("gone", None, None);
+        let result = session.plan("gone", "", None, None);
 
         // Assert
         assert_eq!(result.unwrap_err(), "`gone` no longer exists");
@@ -1130,5 +1272,168 @@ mod tests {
 
         // Assert
         assert_eq!(ids(&session.search("")), ["beta", "alpha"]);
+    }
+
+    const GITHUB: &str = "\
+title: GitHub
+keyword: gh
+params:
+  - name: repo
+type: script
+run: open https://github.com/x/{repo}
+env:
+  TOKEN: op://Private/GitHub/token
+  STAGE: dev
+help: Opens a repository.
+help_run: gh repo list x
+";
+
+    #[test]
+    fn values_typed_after_the_keyword_reach_the_command() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command("github", GITHUB);
+        let mut session = fixture.session(Os::Linux);
+        session.reload();
+
+        // Act
+        let with_value = session.plan("github", "GH flint key", Some("/bin/sh"), None).unwrap();
+        let picked_from_the_list = session.plan("github", "git", Some("/bin/sh"), None).unwrap();
+
+        // Assert
+        let run = |plan: Plan| match plan {
+            Plan::Spawn(process) => process.args.last().cloned().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(run(with_value), "open https://github.com/x/'flint key'");
+        assert_eq!(run(picked_from_the_list), "open https://github.com/x/");
+    }
+
+    #[test]
+    fn a_missing_required_value_stops_the_run_with_a_reason() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command(
+            "github",
+            &GITHUB.replace("  - name: repo\n", "  - name: repo\n    required: true\n"),
+        );
+        let mut session = fixture.session(Os::Linux);
+        session.reload();
+
+        // Act
+        let result = session.plan("github", "gh", None, None);
+
+        // Assert
+        assert_eq!(result, Err("type a value for `repo` after the keyword".to_string()));
+    }
+
+    #[test]
+    fn rows_say_which_parameters_and_help_a_command_has() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command("github", GITHUB);
+        let mut session = fixture.session(Os::Linux);
+        session.reload();
+
+        // Act
+        let rows = session.search("gh x");
+
+        // Assert
+        assert_eq!(
+            (rows[0].params.clone(), rows[0].help),
+            (
+                vec![RowParam {
+                    name: "repo".into(),
+                    required: false
+                }],
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn help_run_is_planned_without_secrets_and_remembered_until_the_files_are_read_again() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command("github", GITHUB);
+        let mut session = fixture.session(Os::Linux);
+        session.reload();
+
+        // Act
+        let first = session.help("github", Some("/bin/sh"), None).unwrap().unwrap();
+        let HelpOutput::Run { process, reading } = first.output else {
+            panic!("expected help_run to be run");
+        };
+        session.remember_help("github", reading, Ok("usage".into()));
+        let second = session.help("github", None, None).unwrap().unwrap();
+        session.reload();
+        let after_reload = session.help("github", None, None).unwrap().unwrap();
+
+        // Assert
+        assert_eq!(first.text.as_deref(), Some("Opens a repository."));
+        assert_eq!(process.args, ["-c", "gh repo list x"]);
+        assert_eq!(process.env, [("STAGE".to_string(), "dev".to_string())]);
+        assert!(matches!(second.output, HelpOutput::Known(Ok(ref text)) if text == "usage"));
+        assert!(matches!(after_reload.output, HelpOutput::Run { .. }));
+    }
+
+    #[test]
+    fn help_from_a_run_that_outlived_a_reload_is_dropped() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command("github", GITHUB);
+        let mut session = fixture.session(Os::Linux);
+        session.reload();
+        let HelpOutput::Run { reading, .. } = session.help("github", None, None).unwrap().unwrap().output else {
+            panic!("expected help_run to be run");
+        };
+        session.reload();
+
+        // Act
+        session.remember_help("github", reading, Ok("old".into()));
+
+        // Assert
+        assert!(matches!(
+            session.help("github", None, None).unwrap().unwrap().output,
+            HelpOutput::Run { .. }
+        ));
+    }
+
+    #[test]
+    fn a_command_without_help_has_none() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command("logs", "title: Logs\ntype: terminal\nrun: tail -f log\n");
+        let mut session = fixture.session(Os::Linux);
+        session.reload();
+
+        // Act
+        let help = session.help("logs", None, None);
+
+        // Assert
+        assert!(matches!(help, Ok(None)));
+    }
+
+    #[test]
+    fn help_run_keeps_a_folder_with_braces_unless_a_parameter_makes_it() {
+        // Arrange
+        let fixture = Fixture::new();
+        let source = |cwd: &str| {
+            format!(
+                "title: A\nkeyword: a\nparams:\n  - name: dir\ntype: script\nrun: ls {{dir}}\ncwd: {cwd}\nhelp_run: ls\n"
+            )
+        };
+        fixture.command("literal", &source("/tmp/{archive}"));
+        fixture.command("made", &source("/tmp/{dir}"));
+        let mut session = fixture.session(Os::Linux);
+        session.reload();
+        let cwd = |id: &str| match session.help(id, None, None).unwrap().unwrap().output {
+            HelpOutput::Run { process, .. } => process.cwd,
+            _ => panic!("expected help_run to be run"),
+        };
+
+        // Act / Assert
+        assert_eq!(cwd("literal"), Some(PathBuf::from("/tmp/{archive}")));
+        assert_eq!(cwd("made"), None);
     }
 }

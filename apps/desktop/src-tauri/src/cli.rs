@@ -60,6 +60,8 @@ pub struct Report {
     pub exists: bool,
     pub command_files: usize,
     pub problems: Vec<String>,
+    /// Allowed but likely a mistake. They do not change the exit status.
+    pub warnings: Vec<String>,
 }
 
 /// Reads the configuration in `config_dir` as the app would on `os`, and collects what it would report: first the
@@ -76,6 +78,7 @@ pub fn check(config_dir: PathBuf, state_dir: &Path, home: PathBuf, os: Os) -> Re
             exists,
             command_files: 0,
             problems: vec!["the configuration folder is not a folder".into()],
+            warnings: Vec::new(),
         };
     }
     // Neither apps nor built-in commands can have a problem, so the Applications folders are not read.
@@ -91,6 +94,7 @@ pub fn check(config_dir: PathBuf, state_dir: &Path, home: PathBuf, os: Os) -> Re
         exists,
         command_files: session.command_files(),
         problems,
+        warnings: session.warnings().to_vec(),
     }
 }
 
@@ -100,7 +104,7 @@ impl Report {
         u8::from(!self.problems.is_empty())
     }
 
-    /// The folder that was checked, then one line per problem, then the count.
+    /// The folder that was checked, then one line per problem, one line per warning, then the counts.
     pub fn text(&self) -> String {
         let folder = self.config_dir.display();
         let mut out = if self.exists {
@@ -112,10 +116,17 @@ impl Report {
             out.push_str(problem);
             out.push('\n');
         }
+        for warning in &self.warnings {
+            out.push_str(&format!("warning: {warning}\n"));
+        }
         out.push_str(&match self.problems.len() {
-            0 => "no problems\n".to_string(),
-            count => format!("{}\n", counted(count, "problem")),
+            0 => "no problems".to_string(),
+            count => counted(count, "problem"),
         });
+        if !self.warnings.is_empty() {
+            out.push_str(&format!(", {}", counted(self.warnings.len(), "warning")));
+        }
+        out.push('\n');
         out
     }
 }
@@ -138,13 +149,14 @@ Usage:
 check reads settings.yaml, icons.yaml and commands/*.yaml in the configuration folder
 (~/.config/flintkey, or the folder in FLINTKEY_CONFIG_DIR) and prints, one per line, the problems
 the app would report for them on this machine: values that are not valid, icon values that are
-not allowed, and hotkeys that cannot be read or are used twice.
+not allowed, and hotkeys that cannot be read or are used twice. Then, as `warning:` lines, what is
+allowed but likely a mistake, such as a parameter placed where its value cannot be quoted.
 
 It does not start the app, writes nothing and runs no command. It cannot tell whether the OS
 will accept a hotkey (another application may hold it) or whether an icon's image loads; only
 the running app finds that out.
 
-Exit status: 0 no problems, 1 problems found, {STATUS_FAILED} the check could not be done or printed.
+Exit status: 0 no problems (warnings or not), 1 problems found, {STATUS_FAILED} the check could not be done or printed.
 ",
         version = env!("CARGO_PKG_VERSION"),
     )
@@ -278,6 +290,7 @@ mod tests {
                 exists: true,
                 command_files: 2,
                 problems: vec![],
+                warnings: vec![],
             }
         );
         assert_eq!(report.status(), 0);
@@ -402,6 +415,7 @@ mod tests {
                 exists: false,
                 command_files: 0,
                 problems: vec![],
+                warnings: vec![],
             }
         );
         assert_eq!(
@@ -439,6 +453,7 @@ mod tests {
             exists: true,
             command_files,
             problems: problems.iter().map(ToString::to_string).collect(),
+            warnings: vec![],
         };
 
         // Act / Assert
@@ -456,6 +471,37 @@ mod tests {
             report(0, &["one", "two"]).text(),
             "/home/me/.config/flintkey: 0 command files\none\ntwo\n2 problems\n"
         );
+    }
+
+    #[test]
+    fn warnings_are_listed_after_the_problems_and_do_not_change_the_status() {
+        // Arrange
+        let dir = TempDir::new().unwrap();
+        let config = dir.path().join("config");
+        fs::create_dir_all(config.join("commands")).unwrap();
+        fs::write(
+            config.join("commands/find.yaml"),
+            "title: Find\nkeyword: f\nparams:\n  - name: q\ntype: script\nrun: open \"$(mdfind {q})\"\nwhen:\n  os: macos\n",
+        )
+        .unwrap();
+
+        // Act
+        let report = check(
+            config.clone(),
+            &dir.path().join("state"),
+            PathBuf::from("/Users/me"),
+            Os::Macos,
+        );
+
+        // Assert
+        assert_eq!(
+            report.text(),
+            format!(
+                "{}: 1 command file\nwarning: commands/find.yaml: `{{q}}` is inside `$(…)` within double quotes in `run`: Flintkey cannot quote a value there, so text in it such as `;` or `$(…)` may run as a command\nno problems, 1 warning\n",
+                config.display()
+            )
+        );
+        assert_eq!(report.status(), 0);
     }
 
     #[test]

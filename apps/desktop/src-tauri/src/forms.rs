@@ -5,7 +5,7 @@
 
 use flintkey_core::launch::TerminalApp;
 use flintkey_core::settings::{Display, Settings};
-use flintkey_core::{Action, Command, Os};
+use flintkey_core::{Action, Command, Os, Param};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -25,6 +25,11 @@ pub struct CommandForm {
     pub title: String,
     pub enabled: bool,
     pub keywords: Vec<String>,
+    /// In order. A row whose name is blank is one being typed and is not saved.
+    pub params: Vec<FormParam>,
+    /// Empty means none. Kept as typed, newlines included.
+    pub help: String,
+    pub help_run: String,
     pub hotkey: String,
     /// `url` / `app` / `script` / `terminal`.
     pub kind: String,
@@ -44,12 +49,21 @@ pub struct CommandForm {
     pub os: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormParam {
+    pub name: String,
+    pub required: bool,
+}
+
 impl Default for CommandForm {
     fn default() -> Self {
         Self {
             title: String::new(),
             enabled: true,
             keywords: Vec::new(),
+            params: Vec::new(),
+            help: String::new(),
+            help_run: String::new(),
             hotkey: String::new(),
             kind: String::new(),
             url: String::new(),
@@ -97,6 +111,16 @@ impl CommandForm {
             title: command.title.clone(),
             enabled: command.enabled,
             keywords: command.keywords.clone(),
+            params: command
+                .params
+                .iter()
+                .map(|param| FormParam {
+                    name: param.name.clone(),
+                    required: param.required,
+                })
+                .collect(),
+            help: command.help.clone().unwrap_or_default(),
+            help_run: command.help_run.clone().unwrap_or_default(),
             hotkey: command.hotkey.clone().unwrap_or_default(),
             kind: command.action.type_name().to_string(),
             pin: command.pin,
@@ -174,6 +198,17 @@ impl CommandForm {
             title: self.title.clone(),
             enabled: self.enabled,
             keywords: list(&self.keywords),
+            params: self
+                .params
+                .iter()
+                .filter(|param| !param.name.trim().is_empty())
+                .map(|param| Param {
+                    name: param.name.trim().to_string(),
+                    required: param.required,
+                })
+                .collect(),
+            help: optional(&self.help),
+            help_run: optional(&self.help_run),
             hotkey: optional(&self.hotkey),
             pin: self.pin,
             icon: optional(&self.icon),
@@ -198,6 +233,7 @@ mod tests {
             "title: Deploy\ntype: script\nrun: |\n  fab deploy\ncwd: ~/blog\nenv:\n  A: op://Private/A/token\n  B: ''\n",
             "title: Logs\ntype: terminal\nrun: tail -f log\ncwd: /var/log\n",
             "title: Off\nenabled: false\ntype: url\nurl: https://example.com\n",
+            "title: GitHub\nkeyword: gh\nparams:\n  - name: repo\n    required: true\n  - name: path\ntype: url\nurl: https://github.com/x/{repo}/{path}\nhelp: |\n  Opens a repository.\n  Path is optional.\nhelp_run: gh repo list x\n",
         ];
 
         for source in sources {

@@ -43,6 +43,21 @@ tags: [personal]                            # for grouping in the settings UI
 
 One command per file. `type` is `url` / `app` / `script` / `terminal`.
 
+A command can take values typed after its keyword. `~/.config/flintkey/commands/github.yaml`:
+
+```yaml
+title: GitHub
+keyword: github
+params:
+  - name: repo                              # add `required: true` to refuse running without it
+type: url
+url: https://github.com/example/{repo}      # `github` opens example, `github flintkey` the repository
+help: Opens a repository of example.        # shown below the input while `github` is typed
+help_run: gh repo list example --limit 20   # its output is shown as help too
+```
+
+While `github` is typed, the launcher shows `github [repo]` faintly in the input.
+
 ## Checking the settings
 
 The app shows problems in the settings at the bottom of the launcher. The same list is available from the command
@@ -127,8 +142,8 @@ missing from it.
 
 ```shell
 cargo run -p flintkey-core --example flintkey -- list [query]   # ranked list, plus files that are broken
-cargo run -p flintkey-core --example flintkey -- plan <id>      # what running it would do
-cargo run -p flintkey-core --example flintkey -- run <id>       # run it
+cargo run -p flintkey-core --example flintkey -- plan <id> [value ...]   # what running it would do
+cargo run -p flintkey-core --example flintkey -- run <id> [value ...]    # run it, with values for its parameters
 cargo run -p flintkey-core --example flintkey -- import-alfred  # list the commands that would be made from Alfred workflows
 cargo run -p flintkey-core --example flintkey -- import-alfred --write   # actually write them
 ```

@@ -30,6 +30,21 @@
   let status = $state('');
   let busy = $state(false);
   let confirmDelete = $state(false);
+  /** What is allowed but likely a mistake in what is being typed, such as a parameter that cannot be quoted. */
+  let warnings = $state<string[]>([]);
+  let warningsAsked = 0;
+  $effect(() => {
+    const asked = ++warningsAsked;
+    const request =
+      view === 'yaml' ? api.commandWarnings(null, source) : api.commandWarnings($state.snapshot(form), null);
+    request
+      .then((found) => {
+        if (asked === warningsAsked) warnings = found;
+      })
+      .catch(() => {
+        if (asked === warningsAsked) warnings = [];
+      });
+  });
   /** A command the user clicked while there were unsaved changes. */
   let pendingSwitch = $state<string | null | undefined>(undefined);
 
@@ -573,6 +588,56 @@
           </div>
 
           <div class="flex flex-col gap-1">
+            <span class={label}>Parameters</span>
+            <span class="text-xs text-zinc-500">
+              Values typed after a keyword (<code>github flintkey</code>). Write <code>{'{name}'}</code> in the URL,
+              arguments, command or folder where the value goes. The last one takes the rest of the line.
+            </span>
+            {#each form.params as param, index (index)}
+              <div class="flex items-center gap-2">
+                <input
+                  data-annotate="command-param-name-{index}"
+                  class="{input} w-48 font-mono"
+                  placeholder="name"
+                  bind:value={param.name}
+                />
+                <label class="flex items-center gap-1.5 text-sm text-zinc-300">
+                  <input type="checkbox" data-annotate="command-param-required-{index}" bind:checked={param.required} />
+                  Required
+                </label>
+                <button
+                  type="button"
+                  data-annotate="command-param-remove-{index}"
+                  class="px-2 text-zinc-400 hover:text-zinc-100"
+                  aria-label="Remove"
+                  onclick={() => (form.params = form.params.filter((_, i) => i !== index))}>×</button
+                >
+              </div>
+            {/each}
+            <button
+              type="button"
+              data-annotate="command-param-add"
+              class="self-start text-sm text-zinc-400 underline hover:text-zinc-100"
+              onclick={() => (form.params = [...form.params, { name: '', required: false }])}>Add parameter</button
+            >
+          </div>
+
+          <label class="flex flex-col gap-1">
+            <span class={label}>Help</span>
+            <span class="text-xs text-zinc-500">Shown below the launcher's input while the keyword is typed.</span>
+            <textarea data-annotate="command-help" class="{input} h-20" bind:value={form.help}></textarea>
+          </label>
+
+          <label class="flex flex-col gap-1">
+            <span class={label}>Help command</span>
+            <span class="text-xs text-zinc-500">
+              Its output is shown as help too (<code>gh repo list --help</code>). It runs in the shell when the keyword
+              is typed, at most once each time the launcher opens, for up to 5 seconds.
+            </span>
+            <input data-annotate="command-help-run" class="{input} font-mono" bind:value={form.help_run} />
+          </label>
+
+          <div class="flex flex-col gap-1">
             <span class={label}>Hotkey</span>
             <span class="text-xs text-zinc-500">Runs the command from any app, without the launcher.</span>
             <HotkeyPicker
@@ -628,6 +693,14 @@
             </div>
           </div>
         </div>
+      {/if}
+
+      {#if warnings.length > 0}
+        <ul data-annotate="command-warnings" class="flex flex-col gap-1 text-xs text-amber-300">
+          {#each warnings as warning (warning)}
+            <li>⚠ {warning}</li>
+          {/each}
+        </ul>
       {/if}
 
       <div class="flex flex-wrap items-center gap-2 border-t border-zinc-800 pt-3">

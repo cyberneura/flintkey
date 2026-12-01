@@ -1,11 +1,12 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { iconLoader, pickIcon, type IconRef, type IconState } from './lib/icons';
   import TypeIcon from './lib/TypeIcon.svelte';
   import { intentFor, moveSelection } from './lib/keys';
   import { latestOnly } from './lib/latest';
+  import { afterKeyword, completion, hint, missing, type Param } from './lib/params';
 
   interface Row {
     id: string;
@@ -16,6 +17,16 @@
     detail: string;
     /** Pictures to show, best first. When none loads, the row shows the icon of its `kind`. */
     icons: IconRef[];
+    /** Values typed after the keyword, in order. */
+    params: Param[];
+    /** Whether it has help to show below the input. */
+    help: boolean;
+  }
+
+  interface Help {
+    text: string | null;
+    output: string | null;
+    error: string | null;
   }
 
   interface Refreshed {
@@ -44,6 +55,54 @@
   let list: HTMLUListElement | undefined = $state();
   /** Image URL (or `failed`) by icon, filled in as icons arrive. */
   let iconStates = $state<Record<string, IconState>>({});
+  /** While an input method is composing, the bound text lags behind what is shown, so the hint is hidden. */
+  let composing = $state(false);
+  /** Enter was pressed while a required value was missing. Cleared by typing. */
+  let blocked = $state(false);
+
+  const current = $derived<Row | undefined>(rows[selected]);
+  const ghost = $derived(current && !composing ? hint(current.keywords, current.params, query) : '');
+  /** The command whose keyword is typed, when it has help. */
+  const helpFor = $derived(current?.help && afterKeyword(current.keywords, query) !== null ? current.id : null);
+  /**
+   * Counts the times the files were read again (after a showing began, or after they changed on disk). The app
+   * forgets `help_run` output then, so help asked for before is asked for again.
+   */
+  let filesRead = $state(0);
+  let help = $state<{ id: string; epoch: number; token: number; help: Help | null; loading: boolean } | null>(null);
+  /** Numbers each request for help, so an answer to an earlier one (from a previous showing) is not shown. */
+  let helpTokens = 0;
+  /**
+   * Help asked for while the launcher is shown, by command id, so typing a keyword again (even while its `help_run`
+   * still runs) does not run it again. Emptied when the window hides and when the files are read again.
+   */
+  const helpAsked = new Map<string, Promise<Help | null>>();
+
+  $effect(() => {
+    const id = helpFor;
+    const epoch = filesRead;
+    if (id === null) {
+      help = null;
+      return;
+    }
+    // Read without tracking: this effect sets `help` itself.
+    const shown = untrack(() => help);
+    if (shown?.id === id && shown.epoch === epoch) {
+      return;
+    }
+    const request = { id, epoch, token: ++helpTokens, help: null, loading: true };
+    help = request;
+    // Only the answer to the latest request is shown.
+    const answer = (found: Help | null) => {
+      if (help?.token === request.token) help = { ...request, help: found, loading: false };
+    };
+    let asked = helpAsked.get(id);
+    if (!asked) {
+      asked = invoke<Help | null>('help', { id }).catch((error) => ({ text: null, output: null, error: String(error) }));
+      helpAsked.set(id, asked);
+    }
+    asked.then(answer);
+  });
   const icons = iconLoader(
     (icon) => invoke<ArrayBuffer>('icon', { icon }),
     (key, state) => (iconStates[key] = state),
@@ -113,8 +172,20 @@
     if (!row) {
       return;
     }
+    // A required value is missing: put the keyword in the input, ready for it, instead of running.
+    const completed = completion(row.keywords, row.params, query);
+    if (completed !== null) {
+      if (completed !== query) {
+        query = completed;
+        search(completed);
+      } else {
+        blocked = true;
+      }
+      input?.focus();
+      return;
+    }
     try {
-      await invoke('run', { id: row.id, showing });
+      await invoke('run', { id: row.id, showing, query });
     } catch (error) {
       notices = [String(error)];
       configProblems = [];
@@ -178,6 +249,8 @@
       // The list read after this showing began, or after the files changed on disk, is ready. A hidden window
       // loads it when shown.
       listen('launcher-refreshed', () => {
+        helpAsked.clear();
+        filesRead += 1;
         if (showing !== 0) refresh();
       }),
       listen('config-changed', () => {
@@ -185,6 +258,8 @@
         icons.reset();
         Object.values(iconStates).forEach((state) => state !== 'failed' && URL.revokeObjectURL(state));
         iconStates = {};
+        helpAsked.clear();
+        filesRead += 1;
         if (showing !== 0) refresh();
       }),
       // Clear on hide so the previous input does not flash when the window next appears.
@@ -193,6 +268,9 @@
         keydowns = 0;
         showing = 0;
         query = '';
+        blocked = false;
+        help = null;
+        helpAsked.clear();
         selected = 0;
         search('');
         // The window takes the keyboard before `launcher-shown` arrives. Keys typed in between must already find
@@ -225,19 +303,63 @@
     class="flex max-h-full flex-col overflow-hidden rounded-2xl border border-zinc-600/60 text-zinc-100 shadow-xl"
     style:background-color="rgb(24 24 27 / {opacity}%)"
   >
-    <input
-      bind:this={input}
-      bind:value={query}
-      oninput={(event) => search(event.currentTarget.value)}
-      data-annotate="input-query"
-      class="w-full shrink-0 bg-transparent px-5 py-4 text-xl outline-none placeholder:text-zinc-500"
-      placeholder="Search commands and apps"
-      autocomplete="off"
-      autocorrect="off"
-      autocapitalize="off"
-      spellcheck="false"
-      writingsuggestions="false"
-    />
+    <div class="relative shrink-0">
+      <input
+        bind:this={input}
+        bind:value={query}
+        oninput={(event) => {
+          blocked = false;
+          search(event.currentTarget.value);
+        }}
+        oncompositionstart={() => (composing = true)}
+        oncompositionend={() => (composing = false)}
+        data-annotate="input-query"
+        class="w-full bg-transparent px-5 py-4 text-xl outline-none placeholder:text-zinc-500"
+        placeholder="Search commands and apps"
+        autocomplete="off"
+        autocorrect="off"
+        autocapitalize="off"
+        spellcheck="false"
+        writingsuggestions="false"
+      />
+      {#if ghost}
+        <!-- The typed text, invisible, pushes the hint to just after it. -->
+        <div
+          aria-hidden="true"
+          data-annotate="input-hint"
+          class="pointer-events-none absolute inset-0 overflow-hidden px-5 py-4 text-xl whitespace-pre"
+        >
+          <span class="invisible">{query}</span><span class="text-zinc-500">{ghost}</span>
+        </div>
+      {/if}
+    </div>
+
+    {#if (help && current?.id === help.id) || (blocked && current)}
+      <div
+        data-annotate="help"
+        class="max-h-48 shrink-0 overflow-y-auto border-t border-zinc-700 px-5 py-2 text-xs text-zinc-300 select-text"
+      >
+        {#if blocked && current}
+          <p class="text-amber-300">
+            Type {missing(current.keywords, current.params, query)
+              .map((param) => `<${param.name}>`)
+              .join(' ')} after the keyword, then press Enter.
+          </p>
+        {/if}
+        {#if help?.help?.text}
+          <p class="whitespace-pre-wrap">{help.help.text}</p>
+        {/if}
+        {#if help?.help?.output}
+          <pre class="mt-1 font-mono whitespace-pre-wrap text-zinc-400">{help.help.output}</pre>
+        {/if}
+        {#if help?.loading}
+          <p class="text-zinc-500">Getting help…</p>
+        {/if}
+        {#if help?.help?.error}
+          <p class="text-amber-300">{help.help.error}</p>
+        {/if}
+      </div>
+    {/if}
 
     {#if rows.length > 0}
       <ul bind:this={list} role="listbox" class="min-h-0 overflow-y-auto border-t border-zinc-700 py-1">

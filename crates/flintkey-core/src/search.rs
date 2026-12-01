@@ -47,6 +47,18 @@ impl Searcher {
             return all;
         }
 
+        // `github flintkey`: commands that take values after a typed keyword come right after exact keyword matches (a
+        // command whose keyword is `git log` stays above `git` taking `log`). The rest is still searched for the whole
+        // text, as it may also be a title with a space (`google chrome` next to a `google` search).
+        let mut with_values: Vec<usize> = (0..commands.len())
+            .filter(|&index| {
+                let command = &commands[index].command;
+                !command.params.is_empty()
+                    && crate::params::after_keyword(&command.keywords, query).is_some_and(|rest| !rest.is_empty())
+            })
+            .collect();
+        with_values.sort_by_cached_key(|&index| (uses(index), title_key(index)));
+
         // The query is matched literally. Word order does not matter, but `!` and `^` have no
         // special meaning as they do in fzf syntax.
         let pattern = Pattern::new(query, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy);
@@ -68,14 +80,24 @@ impl Searcher {
             } else {
                 fuzzy.map(|_| Tier::Fuzzy)
             };
-            if let Some(tier) = tier {
+            if let Some(tier) = tier.filter(|_| !with_values.contains(&index)) {
                 // Only the fuzzy tier is ordered by match quality. The keyword tier is ordered by usage.
                 let quality = if tier == Tier::Fuzzy { fuzzy.unwrap_or(0) } else { 0 };
                 matched.push((tier, Reverse(quality), index));
             }
         }
         matched.sort_by_cached_key(|&(tier, quality, index)| (tier, quality, uses(index), title_key(index)));
-        matched.into_iter().map(|(_, _, index)| index).collect()
+        let exact = matched
+            .iter()
+            .take_while(|(tier, _, _)| *tier == Tier::KeywordExact)
+            .count();
+        let rest = matched.split_off(exact);
+        matched
+            .into_iter()
+            .map(|(_, _, index)| index)
+            .chain(with_values)
+            .chain(rest.into_iter().map(|(_, _, index)| index))
+            .collect()
     }
 }
 
@@ -93,6 +115,9 @@ mod tests {
                 keywords: keyword
                     .map(|keyword| keyword.split('|').map(Into::into).collect())
                     .unwrap_or_default(),
+                params: Vec::new(),
+                help: None,
+                help_run: None,
                 hotkey: None,
                 pin,
                 icon: None,
@@ -270,5 +295,57 @@ mod tests {
 
         // Assert
         assert_eq!(order, ["b"]);
+    }
+
+    fn with_param(mut stored: StoredCommand) -> StoredCommand {
+        stored.command.params = vec![crate::Param {
+            name: "q".into(),
+            required: false,
+        }];
+        stored
+    }
+
+    #[test]
+    fn a_keyword_followed_by_values_ranks_its_command_first_then_the_usual_matches() {
+        // Arrange: `google chrome` is both a search for "chrome" and the title of an app.
+        let commands = [
+            command("chrome", "Google Chrome", None, false),
+            with_param(command("google", "Google search", Some("google"), false)),
+            command("plain", "Google maps", Some("google"), false),
+        ];
+
+        // Act
+        let order = ranked(&commands, &Usage::default(), "Google chrome");
+
+        // Assert
+        assert_eq!(order, ["google", "chrome"]);
+    }
+
+    #[test]
+    fn a_keyword_without_values_ranks_as_usual_and_a_command_without_params_takes_no_values() {
+        // Arrange
+        let commands = [
+            with_param(command("search", "Search", Some("s"), false)),
+            command("plain", "Plain", Some("p"), false),
+        ];
+
+        // Act / Assert
+        assert_eq!(ranked(&commands, &Usage::default(), "s "), ["search"]);
+        assert_eq!(ranked(&commands, &Usage::default(), "p x"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_exact_keyword_with_a_space_ranks_above_a_shorter_keyword_taking_values() {
+        // Arrange
+        let commands = [
+            with_param(command("git", "Git", Some("git"), false)),
+            command("log", "Git log", Some("git log"), false),
+        ];
+
+        // Act
+        let order = ranked(&commands, &Usage::default(), "git log");
+
+        // Assert
+        assert_eq!(order, ["log", "git"]);
     }
 }

@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! cargo run --example flintkey -- list [query]   ranked commands and broken files
-//! cargo run --example flintkey -- plan <id>      what running it would do
-//! cargo run --example flintkey -- run <id>       run it
+//! cargo run --example flintkey -- plan <id> [value ...]   what running it would do
+//! cargo run --example flintkey -- run <id> [value ...]    run it, with values for its parameters
 //! cargo run --example flintkey -- import-alfred [--write] [--from <Alfred.alfredpreferences>]
 //!                                                 create commands from Alfred workflows (macOS)
 //! ```
@@ -73,7 +73,7 @@ fn run(args: &[&str]) -> Result<(), String> {
             }
             Ok(())
         }
-        [verb @ ("plan" | "run"), id] => {
+        [verb @ ("plan" | "run"), id, values @ ..] => {
             let stored = loaded
                 .commands
                 .iter()
@@ -88,7 +88,16 @@ fn run(args: &[&str]) -> Result<(), String> {
                 path: path.as_deref(),
                 terminal: settings.terminal,
             };
-            let plan = launch::plan(&stored.command.action, &machine).map_err(|error| error.to_string())?;
+            let command = &stored.command;
+            // One argument per parameter, as the shell split them; more than that go to the last, as in the launcher.
+            let mut values: Vec<String> = values.iter().map(|value| value.to_string()).collect();
+            if values.len() > command.params.len() && !command.params.is_empty() {
+                let rest = values.split_off(command.params.len() - 1).join(" ");
+                values.push(rest);
+            }
+            let quoting = flintkey_core::params::Shell::of(Os::current(), shell.as_deref());
+            let action = flintkey_core::params::bind(&command.action, &command.params, &values, quoting)?;
+            let plan = launch::plan(&action, &machine).map_err(|error| error.to_string())?;
             println!("{plan:#?}");
             if *verb == "run" {
                 launch::execute(&plan, &OnePassword::locate()).map_err(|error| error.to_string())?;
@@ -106,8 +115,7 @@ fn run(args: &[&str]) -> Result<(), String> {
     }
 }
 
-const USAGE: &str =
-    "usage: flintkey list [query] | plan <id> | run <id> | import-alfred [--write] [--from <Alfred.alfredpreferences>]";
+const USAGE: &str = "usage: flintkey list [query] | plan <id> [value ...] | run <id> [value ...] | import-alfred [--write] [--from <Alfred.alfredpreferences>]";
 
 /// The preferences folder Alfred uses. Points to the sync folder if one is set.
 fn alfred_preferences(home: &Path) -> Result<PathBuf, String> {
