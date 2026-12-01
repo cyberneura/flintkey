@@ -11,6 +11,7 @@ pub mod favicon;
 pub mod hotkey;
 pub mod icon;
 pub mod launch;
+pub mod params;
 pub mod paths;
 pub mod search;
 pub mod secrets;
@@ -22,5 +23,5 @@ pub mod usage;
 mod atomic;
 mod document;
 
-pub use command::{Action, Command, Os, parse_command};
+pub use command::{Action, Command, Os, Param, parse_command};
 pub use diagnostic::Diagnostic;

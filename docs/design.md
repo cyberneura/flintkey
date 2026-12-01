@@ -10,6 +10,7 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | Core (`crates/flintkey-core`): reading and writing configuration, validation, actions, secrets, search | Implemented |
 | Desktop app (`apps/desktop`): background process, tray, hotkey, launcher window | Implemented |
 | Per-command hotkeys | Implemented |
+| Command parameters and help (`github flintkey`) | Implemented |
 | App search with icons (macOS) | Implemented |
 | Built-in system commands (macOS) | Implemented |
 | Migration from Alfred (`import-alfred` in the CLI) | Implemented |
@@ -159,12 +160,14 @@ A white background is never shown, not even for a moment.
 | Typing | Filter |
 | ↓ / Tab / Ctrl+N | Next candidate (after the last comes the first) |
 | ↑ / Shift+Tab / Ctrl+P | Previous candidate |
-| Enter | Run and hide the window |
+| Enter | Run and hide the window. If the command needs a value that is not typed yet, fill in its keyword instead (see [Parameters](#parameters)) |
 | Esc | Hide the window |
 
 - Keys during IME composition (including the Enter that commits) are not treated as launcher controls.
 - A candidate row can also be run by clicking it.
 - Enter runs only after the search results for the typed text are reflected in the list.
+- When the input is a command's keyword (alone or followed by values), the parameters still to type are shown
+  faintly after the text (`github <repo>`), and the command's help is shown below the input.
 - Only one item is run per showing. A second or later request from repeated Enter presses or successive clicks is discarded.
 - Each run request carries the showing's number. A request from an earlier showing that arrives after the window is closed and reopened is discarded.
 
@@ -257,7 +260,9 @@ settings.yaml: line 3, column 12: unknown display `left` (expected one of: curso
   `the folder does not exist`; it is still an empty configuration without problems, as it is for the app. If the
   path is something other than a folder, that is the one problem reported.
 - Then the problems, worded as in the launcher's error band and in the same order: hotkeys first, then
-  `settings.yaml`, the command files, and icons. The last line is the count, or `no problems`.
+  `settings.yaml`, the command files, and icons. Then warnings, each line starting with `warning: ` (a parameter
+  placed in `run` where its value cannot be quoted; see [Parameters](#parameters)). The last line is the count, or
+  `no problems`, followed by `, N warnings` when there are any. Warnings do not change the exit status.
 - Exit status: `0` no problems, `1` problems, `2` the check could not be done (wrong arguments, no home directory)
   or its result could not be written to standard output. A reader that closes the pipe early is not a failure.
 - It reads the files through the same code as the app (`Session`, `hotkeys::wanted`) for this machine's OS, so it
@@ -353,6 +358,9 @@ Common keys:
 | `type` | Required | `url` / `app` / `script` / `terminal` |
 | `icon` | | The icon shown in the launcher: a path, a URL or a named icon. See [Icons](#icons) |
 | `keyword` | | A short word that is chosen first when typed as an exact match. For aliases, use a list (`[today, 今日]`) |
+| `params` | | Values typed after the keyword. See [Parameters](#parameters) |
+| `help` | | Text shown below the launcher's input while the keyword is typed |
+| `help_run` | | A shell command whose output is shown as help. See [Help](#help) |
 | `hotkey` | | A global shortcut that runs this command without showing the window (format below) |
 | `pin` | | If `true`, the command is listed first when the search field is empty |
 | `tags` | | Categories. A string for one, a list for several. Used for filtering and grouping in the settings UI. Not searched |
@@ -394,6 +402,91 @@ Validation:
   `"true"` / `"false"` are also accepted.
 - A new file written by the app has `enabled: false` right under `title` when the command is off, and no `enabled`
   line when it is on. Turning a command back on removes the line.
+- A new file has its keys in this order: `title`, `enabled`, `keyword`, `params`, `hotkey`, `type` and the keys of
+  the type, `help`, `help_run`, `pin`, `icon`, `tags`, `when`.
+
+### Parameters
+
+```yaml
+title: GitHub
+keyword: github
+params:
+  - name: repo
+  - name: path
+type: url
+url: https://github.com/example/{repo}/{path}
+help: Opens a repository of example. Without a name, the organization.
+help_run: gh repo list example --limit 20
+```
+
+`github` opens the organization, `github flintkey` the repository, `github flintkey issues` its issues.
+
+- `params` is a list of `name` (required) and `required` (default `false`). A name uses ASCII letters, digits, `-`
+  and `_`. A command whose required value is missing does not run.
+- What follows the keyword is split at whitespace, one word per parameter in order. The last parameter takes the
+  rest of the line, spaces included (`google how to tie a tie`). There is no quoting in the input, so only the last
+  value can contain a space.
+- Each parameter is written as `{name}` where its value goes, in `url`, an `args` item, `run` or `cwd`. Each value is
+  written the way its place needs:
+
+  | Place | Written as |
+  |---|---|
+  | `url` | Percent-encoded. After the host, `/` is kept, so a value can be a path (`github example/flintkey`); in the host it is encoded, so a value cannot change which site is opened |
+  | `args` | As typed, as one argument. An item that was only placeholders and got no value is left out |
+  | `run` | Quoted so the shell reads it back as typed, as one word, for the quotes it stands in: `{name}` becomes `'it'\''s'`, and `"say {name}"` becomes `"say it's"` with `\ " $` and backquotes escaped. The shell is PowerShell on Windows (`'it''s'`, backquote escapes inside `"…"`), and otherwise the login shell: fish gets its own escapes inside single quotes |
+  | `cwd` | As typed. A folder that comes out empty means no folder |
+
+  A missing optional value becomes nothing, not `''`, so `gh repo view {repo}` runs `gh repo view` without an empty
+  argument. `${name}` is shell syntax and is not replaced; nor is `{word}` when no parameter has that name, or when
+  it is escaped for the shell in `run` (`\{word}`; `` `{word} `` in PowerShell), so `awk '{print $1}'` and `{a,b}`
+  are left alone. A placeholder counts as used if the shell of one of the command's OSes (`when.os`) replaces it.
+- Limits of `run`: only plain text, `'…'` and `"…"` are followed, as on one command line. Inside `$(…)` within
+  double quotes, backquotes, `$'…'`, `$((…))`, a here-document (a here-string in PowerShell) or a comment the value is
+  written as if it stood outside quotes, and quotes inside a comment or a here-document throw off what follows. Text
+  in such a value, like `;` or `$(…)`, may run as a command, or the value may split. This is no wider than what the
+  user can already do in a terminal (the configuration and the values are both theirs), but a pasted value can do
+  something unexpected, so it is reported as a warning: below the editor in the settings window as it is typed, and
+  by `check`. The warning compares, for each placeholder, the quotes Flintkey assumes with those a POSIX shell (and,
+  for a command that can run on Windows, PowerShell) would see. It does not stop the command from loading. Also, the
+  quoting follows Flintkey's `$SHELL`: a Terminal.app profile that runs another shell, and Windows Terminal (which
+  rebuilds the command line and may drop `"`), can read the value differently.
+- Rules: `params` needs a `keyword`; every parameter must appear as `{name}`; names may not repeat; a required
+  parameter may not follow an optional one (values are typed in order); a command with a required parameter may not
+  have a `hotkey` (the hotkey has nowhere to type it). A hotkey or the settings window's Try runs a command with
+  optional parameters as if nothing had been typed.
+
+In the launcher:
+
+- `<keyword> <values>` lists the commands with that keyword and parameters right after commands whose keyword is
+  the whole text (`git log` above `git` taking `log`), then the usual search results for the whole text
+  (`google chrome` may be a search for "chrome" or the app Google Chrome).
+- A required parameter is shown as `<name>` and an optional one as `[name]` after the text.
+- Enter on a command whose required value is missing puts `<keyword> ` in the input instead of running. With the
+  keyword already typed, Enter says which value is missing.
+- Usage counts are kept by command, whatever values were typed.
+
+### Help
+
+`help` and `help_run` are shown below the input while the input is the command's keyword, with or without values. A
+command can have both: the text comes first.
+
+- `help_run` runs in the login shell like `type: script` (`$SHELL -l -c`, PowerShell on Windows, without a console
+  window), in the command's
+  `cwd` when it is a `script` or `terminal` command (unless the folder is made from a parameter), with the command's
+  `env` except secret references: help runs as the user types and never asks to unlock 1Password.
+- It runs at most once each time the launcher is shown and the keyword typed, and again after the files change. It
+  may take 5 seconds; after that it is stopped, with what it started (it runs in a process group of its own), and the
+  help says so. A background job it leaves running is stopped too once its output has been read. The command is
+  reaped only after that, so the group's id cannot have gone to another process. If Flintkey was started with
+  `SIGCHLD` ignored (children reaped by the system), no signal is sent at all, and a command that runs too long keeps
+  running. On Windows only the command itself is stopped (Windows finds children by a recorded parent id, which may
+  belong to an earlier process), so what it started keeps running.
+- The launcher asks for a command's help once while it is shown (typing the keyword again uses the same answer, even
+  while `help_run` still runs), and again after the files change.
+- Its standard output is shown, or its standard error when the output is empty (many tools print their usage
+  there). A failing exit status is ignored if something was printed (`tool --help` often exits with `1` or `2`).
+  Terminal colors and cursor movement are removed, and the text is cut at 200 lines or 32 KB.
+- Running it is a side effect of typing a keyword. Use a command that only prints.
 
 ## settings.yaml
 
@@ -446,6 +539,7 @@ Reading uses `serde-saphyr`, and in-place editing uses `yaml-edit`.
   to unlock 1Password. Resolution happens in `launch::execute`, and the resolved values are discarded once they are passed to the child process.
 - Resolved values are not written to disk. Debug output shows only the environment variable names.
 - The command is not launched if a resolved value is empty, the number of values does not match the number of references, or a reference remains unreplaced.
+- `help_run` never resolves references: they are left out of its environment (see [Help](#help)).
 - Resolution has no timeout. The calling thread blocks while waiting for 1Password to be unlocked, so
   do not call it from the UI thread.
 - `op` is looked up in `/opt/homebrew/bin` and `/usr/local/bin` (GUI apps do not inherit the shell's PATH).
@@ -469,6 +563,7 @@ Reading uses `serde-saphyr`, and in-place editing uses `yaml-edit`.
 - Astragal is run through the command-line tool in `/Applications/Astragal.app`; `run` is one `-e` argument, so
   Astragal's shell receives it as is. An Astragal installed elsewhere is not found.
 - Running does not wait for the command to finish.
+- Values typed for `params` are put into the action before the plan is made (see [Parameters](#parameters)).
 
 Limitations:
 
@@ -489,10 +584,11 @@ When the input is empty: pinned → most used → by title.
 When there is input:
 
 1. A `keyword` (any of its aliases) exactly matches the input (case-insensitive)
-2. A `keyword` (any of its aliases) starts with the input
-3. A fuzzy match on `title` or `keyword` (characters may be skipped; word order does not matter)
+2. A `keyword` followed by whitespace and values, for a command with `params` (see [Parameters](#parameters))
+3. A `keyword` (any of its aliases) starts with the input
+4. A fuzzy match on `title` or `keyword` (characters may be skipped; word order does not matter)
 
-Within the same tier: for 3, match quality, then usage count, then title. For 1 and 2, usage count, then title.
+Within the same tier: for 4, match quality, then usage count, then title. For 1 to 3, usage count, then title.
 Commands that do not match are not shown. Symbols in the input such as `!` and `^` are matched as literal characters.
 
 Usage counts are kept in `usage.json` in the state folder.
@@ -610,7 +706,7 @@ On macOS, installed apps are searched along with the commands, without a command
 - Symlinks are followed, so an app built elsewhere can be made searchable by linking it into `~/Applications`.
 - The folders are read each time the launcher is shown (a few milliseconds); Spotlight is not used.
 - An app is matched by its file name as Finder shows it (`System Settings`, not a localized name such as
-  `システム設定`). It has no keywords, so it ranks as a fuzzy title match (tier 3).
+  `システム設定`). It has no keywords, so it ranks as a fuzzy title match (tier 4).
 - Apps are not listed while the input is empty; only commands are.
 - An app that a command opens without arguments (`app:` naming it or its path) is not listed separately, so it does
   not appear twice. A command that passes arguments does not hide the app.
@@ -635,11 +731,12 @@ What is converted is a "one keyword or hotkey → one action" connection.
 | Alfred | Flintkey |
 |---|---|
 | Keyword (including `a||b` aliases) | `keyword` (aliases as a list). The title is the Alfred title |
+| The keyword's argument (required / optional) and `{query}` | A parameter named `query`, required or optional as in Alfred. `{query}` stays in the URL or terminal command and is filled by it |
 | Hotkey | `hotkey`. If one keyword and one hotkey connect to the same action, they are merged into one command |
 | Open URL | `type: url`. If a browser is specified, `type: script` with `open -b <bundle ID> <URL>` |
 | Launch Apps / Files (one item) | `type: app` for an app (`.app`). For a folder or document, `type: script` with `open <path>` |
 | Open File (folder) | `type: script` with `open <path>` |
-| Run Script (zsh / bash / AppleScript / JavaScript), Run NSAppleScript | `type: script` that passes the script to the original interpreter (`/bin/zsh` etc.) as a here-document |
+| Run Script (zsh / bash / AppleScript / JavaScript), Run NSAppleScript | `type: script` that passes the script to the original interpreter (`/bin/zsh` etc.) as a here-document. A script set to take its input as an argument (`with input as argv`), with a keyword that takes one, gets the `query` parameter as its first argument (`/bin/zsh -s -- {query}`, `osascript - {query}`), however it reads it. A Run NSAppleScript handler `on alfred_script(q)` gets it as `q` |
 | Terminal Command | `type: terminal` |
 | Browse in Terminal | `type: terminal` with `cd <path>` |
 
@@ -657,9 +754,19 @@ What is converted is a "one keyword or hotkey → one action" connection.
 - Run NSAppleScript code is an `on alfred_script(q)` handler that Alfred calls, so a call to it is appended at the end.
 - The "hide if frontmost" (toggle) option of Launch Apps / Files cannot be migrated. A warning is shown, and the command only brings the app to the front.
 
+- `{query}` in a terminal command is quoted for where it stands (see [Parameters](#parameters)), so `grep "{query}"`
+  keeps working.
+- A hotkey cannot type a value, so a hotkey connected to an action that uses `{query}` is not converted, and is not
+  merged into a keyword whose value is required.
+
 Not converted (listed with the reason):
 
-- Anything that uses arguments (placeholders such as `{query}`, `$1` / `$@` in scripts). Flintkey does not have arguments yet.
+- `{query}` written into a script's text (`with input as {query}`): it would need quoting for each language. Scripts
+  that read their argument (`$1`, `argv`) are converted only when Alfred passes the input as an argument and the
+  keyword takes one.
+- `{query}` with a trigger that takes no argument, and `{query}` in a path (Open File, Browse in Terminal) or in a URL
+  opened in a chosen browser.
+- Other placeholders (`{clipboard}`, `{date}`, `{var:name}`, …), which Flintkey has no equivalent of.
 - One trigger that connects to several actions, or an action whose result is passed on to another.
 - Output to the clipboard, and triggers such as Script Filter / List Filter / External Trigger.
 - Alternative behavior when run with a modifier key held (a warning is shown, and only the behavior without a modifier is converted).
@@ -730,7 +837,9 @@ Used for the launcher hotkey and for command hotkeys.
   the YAML into the form.
 - New: the file name (id) defaults to the title in lowercase with hyphens. An id that is already taken is refused,
   so a new command never overwrites a file.
-- Try runs the saved command once without counting it as a use. Show in Finder reveals the file. Delete asks for a
+- Parameters (name, required), Help and Help command fields. A parameter row with an empty name is not saved.
+- Try runs the saved command once without counting it as a use, with nothing typed for its parameters (a required
+  one stops it with a reason). Show in Finder reveals the file. Delete asks for a
   second click.
 
 Protecting the files:

@@ -1,6 +1,6 @@
 ---
 name: flintkey
-description: Read and write the configuration of Flintkey, a keyboard launcher - the command files in ~/.config/flintkey/commands, settings.yaml and icons.yaml - and check the result with the app's `check` command. Use when the user wants to add, change, disable, remove or look up a Flintkey command, keyword, hotkey, icon or setting, or mentions Flintkey or ~/.config/flintkey. Not for developing Flintkey itself.
+description: Read and write the configuration of Flintkey, a keyboard launcher - the command files in ~/.config/flintkey/commands, settings.yaml and icons.yaml - and check the result with the app's `check` command. Use when the user wants to add, change, disable, remove or look up a Flintkey command, keyword, parameter, help, hotkey, icon or setting, or mentions Flintkey or ~/.config/flintkey. Not for developing Flintkey itself.
 ---
 
 # Editing Flintkey's configuration
@@ -61,6 +61,9 @@ Keys of every command:
 | `type` | yes | `url`, `app`, `script` or `terminal` |
 | `enabled` | | `false` turns the command off without deleting the file: not listed, hotkey not registered. Default `true` |
 | `keyword` | | A short word that ranks the command first when typed exactly. One string, or a list for aliases |
+| `params` | | Values typed after the keyword. See "Parameters" |
+| `help` | | Text shown below the launcher's input while the keyword is typed |
+| `help_run` | | A shell command whose output is shown as help. See "Parameters" |
 | `hotkey` | | A global shortcut that runs the command without opening the launcher |
 | `pin` | | `true` lists the command first while the input is empty |
 | `icon` | | See "Icons" |
@@ -82,13 +85,49 @@ What makes a file invalid (the whole command is then missing from the launcher, 
 
 - an unknown key, or a value of the wrong shape
 - a missing `title` or `type`, or a missing required key of the type
-- an empty `title`, `keyword`, `hotkey`, `icon`, `tags`, `url`, `app`, `run` or `cwd`
+- an empty `title`, `keyword`, `help`, `help_run`, `hotkey`, `icon`, `tags`, `url`, `app`, `run` or `cwd`
+- a broken parameter rule (see "Parameters")
 - the same word twice in `keyword` or in `tags`
 - a `url` without a scheme, an unknown `type` or OS name
 - an `env` name that is empty or contains `=`
 - an empty file
 
 One invalid file does not affect the other commands.
+
+### Parameters
+
+From Flintkey 0.14.0 (an older app reports `params`, `help` and `help_run` as unknown keys):
+
+```yaml
+title: GitHub
+keyword: github
+params:
+  - name: repo
+  - name: path
+type: url
+url: https://github.com/example/{repo}/{path}
+help: Opens a repository of example. Without a name, the organization.
+help_run: gh repo list example --limit 20
+```
+
+`github` opens the organization, `github flintkey` the repository, `github flintkey issues` its issues.
+
+- Each item of `params` has `name` and, optionally, `required: true` (a command whose required value is missing does
+  not run). Names use ASCII letters, digits, `-` and `_`.
+- The text after the keyword is split at whitespace, one word per parameter in order; the last one takes the rest of
+  the line, spaces included. Only the last value can contain a space.
+- Write `{name}` where the value goes, in `url`, an `args` item, `run` or `cwd`. The app writes the value the way the
+  place needs: percent-encoded in `url` (`/` kept after the host), quoted in `run` for the quotes it stands in (so
+  `echo {name}` and `echo "say {name}"` both work), as typed in `args` and `cwd`. A missing optional value becomes
+  nothing. `${name}` is shell syntax and is never replaced.
+- In `run`, do not put `{name}` inside `$(…)` within double quotes, backquotes, `$'…'`, `$((…))`, a here-document
+  (a here-string in PowerShell) or a comment, and keep quotes out of comments before it: the value is not quoted
+  there and can run as a command. `check` warns about it (`warning: ` lines).
+- Invalid: `params` without `keyword`; a parameter that no `{name}` uses; a name twice; a required parameter after an
+  optional one; a `hotkey` on a command with a required parameter.
+- `help_run` runs in the user's login shell while they type the keyword (at most once per opening of the launcher,
+  stopped after 5 seconds), in the command's `cwd`, with its `env` minus 1Password references. Use a command that
+  only prints, such as `tool --help`.
 
 ### Hotkeys
 
@@ -176,9 +215,11 @@ order of the keys. Do not reformat or rewrite the file.
 **Creating a file:** use the format the app writes: UTF-8, 2 spaces of indentation, LF line ends, a newline at the
 end, list items indented under their key, and the keys in this order, leaving out those that are not needed:
 
-`title`, `enabled`, `keyword`, `hotkey`, `type`, then the keys of the type (`url` | `app`, `args` | `run`, `cwd`,
-`env`), `pin`, `icon`, `tags`, `when`
+`title`, `enabled`, `keyword`, `params`, `hotkey`, `type`, then the keys of the type (`url` | `app`, `args` | `run`,
+`cwd`, `env`), `help`, `help_run`, `pin`, `icon`, `tags`, `when`
 
+- Write each item of `params` as `- name: x` with `required: true` under it only when it is required. Write a
+  multi-line `help` as a block (`help: |`).
 - Write `enabled` only as `enabled: false`, and `pin` only as `pin: true`.
 - Write a single keyword as a string (`keyword: deploy`) and several as a list.
 - Name the file after what the command does, in lower case with hyphens (`open-github.yaml`). An id may not start
@@ -208,8 +249,10 @@ commands/open-wiki.yaml: line 2, column 7: type `url` needs `url`
 
 - The first line is the folder that was read and the number of command files found in it. If your new file is not
   counted, it has a name that is ignored. A folder that does not exist is reported as such.
-- Then one line per problem, exactly as the app words it, and the count, or `no problems`.
-- Exit status `0`: no problems. `1`: problems. `2`: nothing was checked (an unknown command, for example).
+- Then one line per problem, exactly as the app words it, then `warning: ` lines, and the count, or `no problems`
+  (with `, N warnings` when there are any). Fix warnings too unless the user wants it that way.
+- Exit status `0`: no problems (warnings do not count). `1`: problems. `2`: nothing was checked (an unknown command,
+  for example).
 - It checks `settings.yaml`, `icons.yaml` and `commands/*.yaml`. It writes nothing, runs no command, does not ask
   1Password for anything, and does not start the app or show its window, whether or not Flintkey is running.
 - Run the binary inside the app bundle directly. `open -a Flintkey --args check` returns no output.
@@ -244,6 +287,8 @@ the whole configuration: reread what you wrote against the rules above, and tell
   the new one is.
 - **`script` and `terminal` commands run later, when the user picks them**, with the user's own rights. Show the user
   exactly what you put in `run`, `cwd` and `env`. Do not add a command that was not asked for.
+- **`help_run` runs as soon as the keyword is typed**, before anything is chosen. Never put anything there that
+  changes something.
 - **Do not run commands to try them.** Nothing here needs it, and the core's developer tool (`flintkey run <id>`)
   really runs the command and can ask to unlock 1Password. `check` is the way to verify.
 - **Do not put the same hotkey on two commands** expecting the second to replace the first: the first id keeps it,
@@ -257,6 +302,7 @@ After writing, tell the user which files you created or changed, what each comma
 ## For work on Flintkey itself
 
 The source is the reference when this text and the app disagree: `crates/flintkey-core/src/command.rs` (command
-files), `settings.rs`, `icon.rs`, `store.rs` (which files are read) and `document.rs` (the format of new files); and
+files), `params.rs` (how values are put into the action), `settings.rs`, `icon.rs`, `store.rs` (which files are
+read) and `document.rs` (the format of new files); and
 in `apps/desktop/src-tauri/src/`, `hotkeys.rs` (hotkey rules), `watch.rs` (what a change is) and `cli.rs` (`check`).
 The specification is `docs/design.md`.

@@ -7,7 +7,7 @@
 use crate::command::{Action, Command, TYPE_KEYS, parse_command};
 use crate::settings::{DEFAULT_OPACITY, Settings, parse_settings};
 use serde::Serialize;
-use serde::ser::{SerializeMap, Serializer};
+use serde::ser::{SerializeMap, SerializeSeq, Serializer};
 use std::collections::BTreeMap;
 use std::str::FromStr;
 use yaml_edit::{Document, Mapping, ScalarValue, YamlValue};
@@ -21,6 +21,8 @@ enum Node {
     List(Vec<String>),
     Map(BTreeMap<String, String>),
     Table(Fields),
+    /// A list of tables (`params`).
+    Records(Vec<Fields>),
 }
 
 /// Keys in the order they are written to a new file.
@@ -35,6 +37,20 @@ fn fields(command: &Command) -> Fields {
     }
     if let Some(keywords) = one_or_many(&command.keywords) {
         out.push(("keyword", keywords));
+    }
+    if !command.params.is_empty() {
+        let params = command
+            .params
+            .iter()
+            .map(|param| {
+                let mut fields: Fields = vec![("name", Node::Text(param.name.clone()))];
+                if param.required {
+                    fields.push(("required", Node::Flag(true)));
+                }
+                fields
+            })
+            .collect();
+        out.push(("params", Node::Records(params)));
     }
     if let Some(hotkey) = &command.hotkey {
         out.push(("hotkey", Node::Text(hotkey.clone())));
@@ -63,6 +79,12 @@ fn fields(command: &Command) -> Fields {
                 out.push(("cwd", Node::Text(cwd.clone())));
             }
         }
+    }
+    if let Some(help) = &command.help {
+        out.push(("help", Node::Text(help.clone())));
+    }
+    if let Some(help_run) = &command.help_run {
+        out.push(("help_run", Node::Text(help_run.clone())));
     }
     if command.pin {
         out.push(("pin", Node::Flag(true)));
@@ -110,6 +132,13 @@ impl Serialize for Node {
             Node::List(items) => items.serialize(serializer),
             Node::Map(map) => map.serialize(serializer),
             Node::Table(fields) => Ordered(fields).serialize(serializer),
+            Node::Records(records) => {
+                let mut sequence = serializer.serialize_seq(Some(records.len()))?;
+                for fields in records {
+                    sequence.serialize_element(&Ordered(fields))?;
+                }
+                sequence.end()
+            }
         }
     }
 }
@@ -357,6 +386,12 @@ fn to_yaml(node: &Node) -> YamlValue {
                 .map(|(name, node)| (name.to_string(), to_yaml(node)))
                 .collect(),
         ),
+        Node::Records(records) => YamlValue::Sequence(
+            records
+                .iter()
+                .map(|fields| to_yaml(&Node::Table(fields.clone())))
+                .collect(),
+        ),
     }
 }
 
@@ -408,6 +443,9 @@ env:
             title: "Deploy blog".into(),
             enabled: true,
             keywords: vec!["deploy".into()],
+            params: Vec::new(),
+            help: None,
+            help_run: None,
             hotkey: None,
             pin: false,
             icon: None,
@@ -440,6 +478,9 @@ env:
             title: "Deploy blog".into(),
             enabled: true,
             keywords: vec!["deploy".into()],
+            params: Vec::new(),
+            help: None,
+            help_run: None,
             hotkey: None,
             pin: true,
             icon: None,
@@ -482,6 +523,9 @@ when:
             title: "Today".into(),
             enabled: true,
             keywords: vec!["今日".into(), "today".into()],
+            params: Vec::new(),
+            help: None,
+            help_run: None,
             hotkey: Some("ctrl+alt+cmd+t".into()),
             pin: false,
             icon: None,
@@ -525,6 +569,9 @@ when:
             title: "T".into(),
             enabled: true,
             keywords: words.clone(),
+            params: Vec::new(),
+            help: None,
+            help_run: None,
             hotkey: None,
             pin: false,
             icon: None,
@@ -635,6 +682,9 @@ when:
                 title: text.into(),
                 enabled: true,
                 keywords: vec![text.into()],
+                params: Vec::new(),
+                help: None,
+                help_run: None,
                 hotkey: None,
                 pin: false,
                 icon: None,
@@ -685,6 +735,9 @@ when:
                 title: "T".into(),
                 enabled: true,
                 keywords: vec![],
+                params: Vec::new(),
+                help: None,
+                help_run: None,
                 hotkey: None,
                 pin: false,
                 icon: None,
@@ -1063,6 +1116,9 @@ when:
             title: "A".into(),
             enabled: true,
             keywords: vec![],
+            params: Vec::new(),
+            help: None,
+            help_run: None,
             hotkey: None,
             pin: false,
             icon: None,
@@ -1084,5 +1140,99 @@ when:
                 kept_formatting: false
             }
         );
+    }
+
+    fn github() -> Command {
+        Command {
+            title: "GitHub".into(),
+            enabled: true,
+            keywords: vec!["github".into()],
+            params: vec![
+                crate::Param {
+                    name: "repo".into(),
+                    required: true,
+                },
+                crate::Param {
+                    name: "path".into(),
+                    required: false,
+                },
+            ],
+            help: Some("Opens a repository.\nThe path is optional.\n".into()),
+            help_run: Some("gh repo list example".into()),
+            hotkey: None,
+            pin: false,
+            icon: None,
+            tags: vec![],
+            os: [].into(),
+            action: Action::Url {
+                url: "https://github.com/example/{repo}/{path}".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn new_file_writes_params_after_the_keyword_and_help_after_the_action() {
+        // Act
+        let text = render(&github());
+
+        // Assert
+        assert_eq!(
+            text,
+            "\
+title: GitHub
+keyword: github
+params:
+  - name: repo
+    required: true
+  - name: path
+type: url
+url: https://github.com/example/{repo}/{path}
+help: |
+  Opens a repository.
+  The path is optional.
+help_run: gh repo list example
+"
+        );
+        assert_eq!(parse_command(&text), Ok(github()));
+    }
+
+    #[test]
+    fn adding_params_and_help_keeps_the_rest_of_the_file() {
+        // Arrange
+        let source = "# mine\ntitle: GitHub   # shown\nkeyword: github\ntype: url\nurl: https://github.com/example\n";
+        let command = github();
+
+        // Act
+        let updated = update(source, &command);
+
+        // Assert
+        assert!(updated.kept_formatting, "{}", updated.text);
+        assert!(
+            updated.text.starts_with("# mine\ntitle: GitHub   # shown\n"),
+            "{}",
+            updated.text
+        );
+        assert_eq!(parse_command(&updated.text), Ok(command));
+    }
+
+    #[test]
+    fn making_a_param_optional_changes_only_the_params() {
+        // Arrange
+        let source = render(&github()).replace("title: GitHub\n", "title: GitHub # mine\n");
+        let mut command = github();
+        command.params[0].required = false;
+
+        // Act
+        let updated = update(&source, &command);
+
+        // Assert
+        assert!(updated.kept_formatting, "{}", updated.text);
+        assert!(updated.text.starts_with("title: GitHub # mine\n"), "{}", updated.text);
+        assert!(
+            updated.text.contains("help: |\n  Opens a repository.\n"),
+            "{}",
+            updated.text
+        );
+        assert_eq!(parse_command(&updated.text), Ok(command));
     }
 }

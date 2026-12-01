@@ -26,6 +26,11 @@ export interface CommandForm {
   title: string;
   enabled: boolean;
   keywords: string[];
+  /** In order. A row with a blank name is not saved. */
+  params: { name: string; required: boolean }[];
+  /** Empty means none. */
+  help: string;
+  help_run: string;
   hotkey: string;
   kind: string;
   url: string;
@@ -64,6 +69,9 @@ export const emptyCommand = (): CommandForm => ({
   title: '',
   enabled: true,
   keywords: [],
+  params: [],
+  help: '',
+  help_run: '',
   hotkey: '',
   kind: 'url',
   url: '',
@@ -98,6 +106,9 @@ export const api = {
   commandPage: (id: string) => invoke<CommandPage>('command_page', { id }),
   commandPreview: (id: string, form: CommandForm) => invoke<string>('command_preview', { id, form }),
   commandParse: (source: string) => invoke<CommandForm>('command_parse', { source }),
+  // Either the form or the YAML being edited.
+  commandWarnings: (form: CommandForm | null, source: string | null) =>
+    invoke<string[]>('command_warnings', { form, source }),
   // `base` is the file text the page loaded, or `null` for a new command (whose id must be free).
   commandSave: (id: string, form: CommandForm, base: string | null) =>
     invoke<CommandPage>('command_save', { id, form, base }),

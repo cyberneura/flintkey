@@ -6,6 +6,7 @@
 mod cli;
 mod diag;
 mod forms;
+mod help;
 mod hotkeys;
 mod icons;
 #[cfg(target_os = "macos")]
@@ -23,7 +24,7 @@ use flintkey_core::secrets::OnePassword;
 use hotkeys::{Registered, Target};
 use placement::{Monitor, Position, Rect};
 use serde::Serialize;
-use session::{IconRef, Row, Session};
+use session::{HelpOutput, IconRef, Row, Session};
 use showing::Showing;
 #[cfg(target_os = "macos")]
 use showing::{KeyCheck, WatchStep, key_check, watch_step};
@@ -170,13 +171,13 @@ async fn icon(app: AppHandle, icon: IconRef) -> Result<tauri::ipc::Response, Str
 /// Runs a command. If no plan can be made, returns the error and keeps the window open.
 /// Otherwise hides the window and launches on another thread (so waiting for 1Password does not freeze the window).
 #[tauri::command]
-fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64) -> Result<(), String> {
+fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, query: String) -> Result<(), String> {
     // Repeated Enter presses or clicks send several requests. The window hides on the first one, so the
     // rest are for a list the user no longer sees. Accept only the first.
     if !state.showing.lock().unwrap().claim(showing) {
         return Ok(());
     }
-    let plan = match plan_command(&state, &id) {
+    let plan = match plan_command(&state, &id, &query) {
         Ok(plan) => plan,
         Err(message) => {
             // Keep the window open so the user can pick another command.
@@ -190,14 +191,44 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64) -> 
     Ok(())
 }
 
-fn plan_command(state: &AppState, id: &str) -> Result<Plan, String> {
+/// `typed` is the launcher's input: the values after the command's keyword are its parameters.
+fn plan_command(state: &AppState, id: &str, typed: &str) -> Result<Plan, String> {
     let shell = std::env::var("SHELL").ok();
     let path = std::env::var("PATH").ok();
     state
         .session
         .lock()
         .unwrap()
-        .plan(id, shell.as_deref(), path.as_deref())
+        .plan(id, typed, shell.as_deref(), path.as_deref())
+}
+
+/// The help of command `id`, running its `help_run` the first time since the files were read. Runs on a thread of
+/// its own: the command may take up to [`help::LIMIT`].
+#[tauri::command]
+async fn help(app: AppHandle, id: String) -> Result<Option<help::Help>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let shell = std::env::var("SHELL").ok();
+        let path = std::env::var("PATH").ok();
+        let job = state
+            .session
+            .lock()
+            .unwrap()
+            .help(&id, shell.as_deref(), path.as_deref())?;
+        let Some(job) = job else { return Ok(None) };
+        let ran = match job.output {
+            HelpOutput::None => None,
+            HelpOutput::Known(known) => Some(known),
+            HelpOutput::Run { process, reading } => {
+                let ran = help::capture(&process, help::LIMIT);
+                state.session.lock().unwrap().remember_help(&id, reading, ran.clone());
+                Some(ran)
+            }
+        };
+        Ok(Some(help::Help::new(job.text, ran)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Executes the plan and records the use. Failures are shown as notices. May wait for 1Password
@@ -233,7 +264,8 @@ fn fire(app: &AppHandle, shortcut: Shortcut) {
         .map(|(target, _)| target.clone());
     match target {
         Some(Target::Launcher) => toggle_launcher(app),
-        Some(Target::Command(id)) => match plan_command(&state, &id) {
+        // A hotkey types nothing: optional parameters are empty (a required one rules out a hotkey).
+        Some(Target::Command(id)) => match plan_command(&state, &id, "") {
             Ok(plan) => execute_and_record(app, &id, &plan),
             Err(message) => notify(app, format!("hotkey for `{id}`: {message}")),
         },
@@ -744,8 +776,10 @@ fn main() -> ExitCode {
             search,
             icon,
             run,
+            help,
             hide,
             settings_ui::settings_page,
+            settings_ui::command_warnings,
             settings_ui::settings_save,
             settings_ui::settings_save_source,
             settings_ui::hotkey_check,

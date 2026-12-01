@@ -6,7 +6,7 @@
 //!
 //! The input is `info.plist` converted to JSON (`plutil -convert json`). No files are read here.
 
-use crate::command::{Action, Command, Os};
+use crate::command::{Action, Command, Os, Param};
 use crate::hotkey::mac_key_name;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -130,9 +130,24 @@ fn config_text<'a>(object: &'a Object, key: &str) -> &'a str {
 
 /// The kind of trigger.
 enum Trigger {
-    Keyword { keywords: Vec<String>, title: String },
+    Keyword {
+        keywords: Vec<String>,
+        title: String,
+        argument: Argument,
+    },
     Hotkey(String),
 }
+
+/// What a keyword takes after it (`argumenttype`). It becomes the `query` parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Argument {
+    Required,
+    Optional,
+    None,
+}
+
+/// The name of the parameter Alfred's `{query}` and a script's argument become.
+const QUERY: &str = "query";
 
 /// One item mid-conversion. Its id is not decided yet.
 struct Draft {
@@ -142,6 +157,7 @@ struct Draft {
     keywords: Vec<String>,
     title: Option<String>,
     hotkey: Option<String>,
+    params: Vec<Param>,
     action: Action,
     macos_only: bool,
     warnings: Vec<String>,
@@ -202,7 +218,12 @@ pub fn convert(workflows: &[Workflow]) -> Conversion {
                 )));
                 continue;
             }
-            let converted = match convert_action(target) {
+            let argument = match &trigger {
+                Trigger::Keyword { argument, .. } => *argument,
+                // A hotkey has nothing typed to pass.
+                Trigger::Hotkey(_) => Argument::None,
+            };
+            let converted = match convert_action(target, argument) {
                 Ok(converted) => converted,
                 Err(reason) => {
                     conversion.skipped.push(skip(reason));
@@ -217,8 +238,16 @@ pub fn convert(workflows: &[Workflow]) -> Conversion {
                 warnings.push("the variants run with a modifier key held were not imported".into());
             }
             let (keywords, title, hotkey) = match trigger {
-                Trigger::Keyword { keywords, title } => (keywords, Some(title), None),
+                Trigger::Keyword { keywords, title, .. } => (keywords, Some(title), None),
                 Trigger::Hotkey(hotkey) => (Vec::new(), None, Some(hotkey)),
+            };
+            let params = if converted.query {
+                vec![Param {
+                    name: QUERY.into(),
+                    required: argument == Argument::Required,
+                }]
+            } else {
+                Vec::new()
             };
             drafts.push(Draft {
                 workflow: index,
@@ -227,6 +256,7 @@ pub fn convert(workflows: &[Workflow]) -> Conversion {
                 keywords,
                 title,
                 hotkey,
+                params,
                 action: converted.action,
                 macos_only: converted.macos_only,
                 warnings,
@@ -256,6 +286,9 @@ pub fn convert(workflows: &[Workflow]) -> Conversion {
                 title,
                 enabled: true,
                 keywords: draft.keywords,
+                params: draft.params,
+                help: None,
+                help_run: None,
                 hotkey: draft.hotkey,
                 pin: false,
                 icon: None,
@@ -288,7 +321,10 @@ fn merge_hotkeys_into_keywords(drafts: Vec<Draft>) -> Vec<Draft> {
     }
     let mut absorbed: HashMap<usize, usize> = HashMap::new();
     for (keywords, hotkeys) in by_target.values() {
-        if let ([keyword], [hotkey]) = (keywords.as_slice(), hotkeys.as_slice()) {
+        // A hotkey cannot type a required value, so such a keyword keeps its hotkey apart.
+        if let ([keyword], [hotkey]) = (keywords.as_slice(), hotkeys.as_slice())
+            && !drafts[*keyword].params.iter().any(|param| param.required)
+        {
             absorbed.insert(*hotkey, *keyword);
         }
     }
@@ -333,7 +369,20 @@ fn read_trigger(object: &Object) -> Result<Option<(Trigger, String)>, (String, S
                 "" => first.clone(),
                 text => text.to_string(),
             };
-            Ok(Some((Trigger::Keyword { keywords, title }, label)))
+            let argument = match object.config.get("argumenttype").and_then(Value::as_u64) {
+                Some(1) => Argument::Optional,
+                Some(2) => Argument::None,
+                // 0, and Alfred's default when the key is missing.
+                _ => Argument::Required,
+            };
+            Ok(Some((
+                Trigger::Keyword {
+                    keywords,
+                    title,
+                    argument,
+                },
+                label,
+            )))
         }
         "trigger.hotkey" => {
             let label = format!("hotkey `{}`", config_text(object, "hotstring"));
@@ -392,11 +441,13 @@ pub fn key_names() -> impl Iterator<Item = &'static str> {
 
 struct Converted {
     action: Action,
+    /// The action has `{query}` in it, filled by the `query` parameter.
+    query: bool,
     macos_only: bool,
     warnings: Vec<String>,
 }
 
-fn convert_action(object: &Object) -> Result<Converted, String> {
+fn convert_action(object: &Object, argument: Argument) -> Result<Converted, String> {
     let script = |run: String| Action::Script {
         run,
         cwd: None,
@@ -404,19 +455,24 @@ fn convert_action(object: &Object) -> Result<Converted, String> {
     };
     let mac = |action: Action| Converted {
         action,
+        query: false,
         macos_only: true,
         warnings: Vec::new(),
     };
     let converted = match object.kind.as_str() {
         "action.openurl" => {
             let url = config_text(object, "url").trim();
-            refuse_placeholders(url)?;
+            let query = takes_query(url, argument)?;
             let browser = config_text(object, "browser").trim();
             if !browser.is_empty() {
+                if query {
+                    return Err("it opens a URL with `{query}` in a chosen browser, which is not converted".into());
+                }
                 mac(script(format!("open -b {} {}", shell_word(browser), shell_word(url))))
             } else if crate::command::has_url_scheme(url) {
                 Converted {
                     action: Action::Url { url: url.to_string() },
+                    query,
                     macos_only: false,
                     warnings: Vec::new(),
                 }
@@ -461,7 +517,7 @@ fn convert_action(object: &Object) -> Result<Converted, String> {
             if path.is_empty() {
                 return Err("it opens the file passed in, which Flintkey cannot pass".into());
             }
-            refuse_placeholders(path)?;
+            refuse_in_path(path)?;
             let with = config_text(object, "openwith").trim();
             let run = if with.is_empty() {
                 format!("open {}", shell_path(path))
@@ -475,45 +531,63 @@ fn convert_action(object: &Object) -> Result<Converted, String> {
                 return Err("it runs a script file inside the workflow folder".into());
             }
             let source = config_text(object, "script");
-            refuse_arguments(source)?;
+            // 1: Alfred passes the input as the script's first argument. Otherwise it writes it into the text.
+            let as_argument = object.config.get("scriptargtype").and_then(Value::as_u64) == Some(1);
+            let query = reads_argument(source, argument, as_argument)?;
             let language = object.config.get("type").and_then(Value::as_u64).unwrap_or(u64::MAX);
             let run = match language {
                 // zsh. Flintkey runs scripts in the user's login shell, so say zsh explicitly for it to
                 // work for users of other shells too.
-                5 | 11 => heredoc("/bin/zsh", source),
-                0 => heredoc("/bin/bash", source),
-                6 => heredoc("osascript", source),
-                7 => heredoc("osascript -l JavaScript", source),
+                5 | 11 => heredoc("/bin/zsh", source, query),
+                0 => heredoc("/bin/bash", source, query),
+                6 => heredoc("osascript", source, query),
+                7 => heredoc("osascript -l JavaScript", source, query),
                 other => return Err(format!("scripts of language #{other} are not converted")),
             };
             let mut converted = mac(script(run));
+            converted.query = query;
             converted.warnings = secret_warnings(source);
             converted
         }
         "action.applescript" => {
             let source = config_text(object, "applescript");
-            refuse_arguments(source)?;
+            reads_argument(source, Argument::None, false)?;
             // Alfred has this action's code written as an `on alfred_script(q)` handler and calls it itself.
-            // osascript only defines the handler without calling it, so add the call.
-            let body = if source.to_lowercase().contains("on alfred_script(") {
+            // osascript only defines the handler without calling it, so add the call, with the typed text when the
+            // keyword takes some.
+            let handler = source.to_lowercase().contains("on alfred_script(");
+            let query = handler && argument != Argument::None;
+            let body = if query {
+                format!(
+                    "{}\non run argv\nif (count of argv) > 0 then\nalfred_script(item 1 of argv)\nelse\nalfred_script(\"\")\nend if\nend run\n",
+                    source.trim_end()
+                )
+            } else if handler {
                 format!("{}\nalfred_script(\"\")\n", source.trim_end())
             } else {
                 source.to_string()
             };
-            let mut converted = mac(script(heredoc("osascript", &body)));
+            let mut converted = mac(script(heredoc("osascript", &body, query)));
+            converted.query = query;
             converted.warnings = secret_warnings(source);
             converted
         }
         "action.terminalcommand" => {
             let source = config_text(object, "script");
-            refuse_arguments(source)?;
             if source.trim().is_empty() {
                 return Err("the terminal command is empty".into());
+            }
+            let query = takes_query(source, argument)?;
+            for marker in ARGUMENT_MARKERS {
+                if source.contains(marker) {
+                    return Err(format!("the command reads `{marker}`, which Alfred does not set here"));
+                }
             }
             let mut converted = mac(Action::Terminal {
                 run: source.to_string(),
                 cwd: None,
             });
+            converted.query = query;
             converted.warnings = secret_warnings(source);
             converted
         }
@@ -522,7 +596,7 @@ fn convert_action(object: &Object) -> Result<Converted, String> {
             if path.is_empty() {
                 return Err("it browses the path passed in, which Flintkey cannot pass".into());
             }
-            refuse_placeholders(path)?;
+            refuse_in_path(path)?;
             mac(Action::Terminal {
                 run: format!("cd {}", shell_path(path)),
                 cwd: None,
@@ -533,11 +607,13 @@ fn convert_action(object: &Object) -> Result<Converted, String> {
     Ok(converted)
 }
 
-/// Not converted if it contains `{query}` or the like, which Alfred replaces at run time. Passed as is,
-/// a literal `{query}` would be opened.
-fn refuse_placeholders(text: &str) -> Result<(), String> {
-    const NAMES: [&str; 9] = [
-        "query",
+/// How a script reads the argument Alfred passes.
+const ARGUMENT_MARKERS: [&str; 5] = ["$1", "${1", "$@", "\"$*\"", "argv"];
+
+/// Alfred's placeholders in `text`. `{query}` is the typed text; any other (`{clipboard}`, `{var:x}`) has no
+/// equivalent and is refused. Passed as is, a literal `{clipboard}` would be opened.
+fn uses_query(text: &str) -> Result<bool, String> {
+    const NAMES: [&str; 8] = [
         "clipboard",
         "date",
         "time",
@@ -547,33 +623,64 @@ fn refuse_placeholders(text: &str) -> Result<(), String> {
         "cursor",
         "selection",
     ];
+    let mut query = false;
     let mut rest = text;
     while let Some(start) = rest.find('{') {
         let after = &rest[start + 1..];
         let Some(end) = after.find('}') else { break };
         let name = &after[..end];
         let base = name.split(':').next().unwrap_or_default();
-        if NAMES.contains(&base) || base == "var" || base == "snippet" {
+        if name == QUERY {
+            query = true;
+        } else if NAMES.contains(&base) || base == QUERY || base == "var" || base == "snippet" {
             return Err(format!(
-                "it uses Alfred's `{{{name}}}`; arguments are not supported yet"
+                "it uses Alfred's `{{{name}}}`, which Flintkey has no equivalent of"
             ));
         }
         rest = &after[end + 1..];
     }
+    Ok(query)
+}
+
+/// Whether the text takes the typed `{query}`. Refused when the trigger passes nothing to fill it with.
+fn takes_query(text: &str, argument: Argument) -> Result<bool, String> {
+    let query = uses_query(text)?;
+    if query && argument == Argument::None {
+        return Err("it uses `{query}`, but its trigger takes no text to fill it with".into());
+    }
+    Ok(query)
+}
+
+/// A path that Alfred fills from the input is not converted: the value would be opened unquoted.
+fn refuse_in_path(path: &str) -> Result<(), String> {
+    if uses_query(path)? {
+        return Err("its path is made from `{query}`, which is not converted".into());
+    }
     Ok(())
 }
 
-/// Not converted if the script uses the argument Alfred passes.
-fn refuse_arguments(source: &str) -> Result<(), String> {
-    refuse_placeholders(source)?;
-    for marker in ["$1", "${1", "$@", "\"$*\"", "argv"] {
-        if source.contains(marker) {
-            return Err(format!(
-                "the script reads its argument (`{marker}`); arguments are not supported yet"
-            ));
-        }
+/// Whether the script gets the typed text as its argument (`$1`, `argv`). Alfred passes it whenever the keyword takes
+/// some and the script is set to take it as an argument (`as_argument`), whether or not the text shows how the script
+/// reads it (`$#`, `shift`). Text written into the script itself (`{query}`) is not converted, as it would have to be
+/// quoted for each language.
+fn reads_argument(source: &str, argument: Argument, as_argument: bool) -> Result<bool, String> {
+    if uses_query(source)? {
+        return Err(
+            "it writes `{query}` into the script text; only scripts that read it as an argument are converted".into(),
+        );
     }
-    Ok(())
+    if as_argument && argument != Argument::None {
+        return Ok(true);
+    }
+    let Some(marker) = ARGUMENT_MARKERS.iter().find(|marker| source.contains(**marker)) else {
+        return Ok(false);
+    };
+    if argument == Argument::None || !as_argument {
+        return Err(format!(
+            "the script reads its argument (`{marker}`), but Alfred passes it none"
+        ));
+    }
+    Ok(true)
 }
 
 /// Words that suggest a secret. The user should check before sharing the config folder via Git.
@@ -596,14 +703,20 @@ fn secret_warnings(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// A shell command that feeds the script to `interpreter` on standard input.
-fn heredoc(interpreter: &str, source: &str) -> String {
+/// A shell command that feeds the script to `interpreter` on standard input. With `query`, the typed text is the
+/// script's first argument (`$1`, `item 1 of argv`).
+fn heredoc(interpreter: &str, source: &str, query: bool) -> String {
     let mut marker = "FLINTKEY_SCRIPT".to_string();
     while source.lines().any(|line| line.trim() == marker) {
         marker.push('_');
     }
     let body = source.strip_suffix('\n').unwrap_or(source);
-    format!("{interpreter} <<'{marker}'\n{body}\n{marker}\n")
+    let arguments = match (query, interpreter.starts_with("osascript")) {
+        (false, _) => String::new(),
+        (true, true) => format!(" - {{{QUERY}}}"),
+        (true, false) => format!(" -s -- {{{QUERY}}}"),
+    };
+    format!("{interpreter}{arguments} <<'{marker}'\n{body}\n{marker}\n")
 }
 
 /// One shell word. Left as is if it needs no quotes.
@@ -743,6 +856,9 @@ mod tests {
                     title: "チケットを開く".into(),
                     enabled: true,
                     keywords: vec!["tickets".into(), "チケット".into()],
+                    params: Vec::new(),
+                    help: None,
+                    help_run: None,
                     hotkey: None,
                     pin: false,
                     icon: None,
@@ -1028,13 +1144,13 @@ mod tests {
         assert_eq!(
             reasons(&conversion),
             [
-                "W: keyword `search` — it uses Alfred's `{query}`; arguments are not supported yet",
+                "W: keyword `search` — it uses `{query}`, but its trigger takes no text to fill it with",
                 "W: keyword `both` — it runs 2 actions; a Flintkey command runs one",
                 "W: keyword `mail` — Flintkey has no action like `output.clipboard`",
                 "W: keyword `chain` — its `action.script` passes the result on to further steps",
                 "W: keyword `lonely` — it is not connected to an action",
                 "W: `input.scriptfilter` — Flintkey has no trigger like `input.scriptfilter`",
-                "W: keyword `arg` — the script reads its argument (`$1`); arguments are not supported yet",
+                "W: keyword `arg` — the script reads its argument (`$1`), but Alfred passes it none",
             ]
         );
     }
@@ -1144,7 +1260,7 @@ mod tests {
     #[test]
     fn heredoc_marker_never_collides_with_a_line_of_the_script() {
         // Act
-        let run = heredoc("osascript", "FLINTKEY_SCRIPT\nsay 1\n");
+        let run = heredoc("osascript", "FLINTKEY_SCRIPT\nsay 1\n", false);
 
         // Assert
         assert_eq!(
@@ -1329,5 +1445,204 @@ mod tests {
             let text = render(&imported.command);
             assert_eq!(parse_command(&text), Ok(imported.command.clone()), "{text}");
         }
+    }
+
+    fn keyword_taking(uid: &str, keyword: &str, argument: u64) -> Value {
+        object(
+            uid,
+            "input.keyword",
+            json!({ "keyword": keyword, "text": keyword, "argumenttype": argument }),
+        )
+    }
+
+    #[test]
+    fn query_in_a_url_becomes_a_parameter_required_as_the_keyword_says() {
+        // Arrange
+        let workflows = [workflow(
+            "W",
+            vec![
+                keyword_taking("r", "search", 0),
+                object(
+                    "ru",
+                    "action.openurl",
+                    json!({ "url": "https://example.com/?q={query}" }),
+                ),
+                keyword_taking("o", "repo", 1),
+                object(
+                    "ou",
+                    "action.openurl",
+                    json!({ "url": "https://github.com/example/{query}" }),
+                ),
+                keyword_taking("b", "inbrowser", 0),
+                object(
+                    "bu",
+                    "action.openurl",
+                    json!({ "url": "https://example.com/?q={query}", "browser": "com.example.browser" }),
+                ),
+            ],
+            &[("r", "ru"), ("o", "ou"), ("b", "bu")],
+        )];
+
+        // Act
+        let conversion = convert(&workflows);
+
+        // Assert
+        let by_id = |id: &str| conversion.commands.iter().find(|c| c.id == id).unwrap();
+        let search = &by_id("search").command;
+        assert_eq!(
+            search.params,
+            [Param {
+                name: "query".into(),
+                required: true
+            }]
+        );
+        assert_eq!(
+            search.action,
+            Action::Url {
+                url: "https://example.com/?q={query}".into()
+            }
+        );
+        assert!(!by_id("repo").command.params[0].required);
+        assert_eq!(
+            reasons(&conversion),
+            ["W: keyword `inbrowser` — it opens a URL with `{query}` in a chosen browser, which is not converted"]
+        );
+    }
+
+    #[test]
+    fn scripts_reading_their_argument_get_it_from_the_parameter() {
+        // Arrange
+        let workflows = [workflow(
+            "W",
+            vec![
+                keyword_taking("z", "zarg", 0),
+                object(
+                    "zs",
+                    "action.script",
+                    json!({ "script": "echo \"$1\"", "type": 5, "scriptargtype": 1 }),
+                ),
+                keyword_taking("j", "jarg", 1),
+                object(
+                    "js",
+                    "action.script",
+                    json!({ "script": "function run(argv) { return argv[0] }", "type": 7, "scriptargtype": 1 }),
+                ),
+                keyword_taking("h", "handler", 1),
+                object(
+                    "ah",
+                    "action.applescript",
+                    json!({ "applescript": "on alfred_script(q)\n  say q\nend alfred_script" }),
+                ),
+                keyword_taking("c", "count", 0),
+                object(
+                    "cs",
+                    "action.script",
+                    json!({ "script": "[ $# -gt 0 ] && open x", "type": 5, "scriptargtype": 1 }),
+                ),
+                keyword_taking("q", "inline", 0),
+                object(
+                    "qs",
+                    "action.script",
+                    json!({ "script": "echo {query}", "type": 5, "scriptargtype": 0 }),
+                ),
+            ],
+            &[("z", "zs"), ("j", "js"), ("h", "ah"), ("c", "cs"), ("q", "qs")],
+        )];
+
+        // Act
+        let conversion = convert(&workflows);
+
+        // Assert
+        let by_id = |id: &str| conversion.commands.iter().find(|c| c.id == id).unwrap();
+        let run = |id: &str| match &by_id(id).command.action {
+            Action::Script { run, .. } => run.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            run("zarg"),
+            "/bin/zsh -s -- {query} <<'FLINTKEY_SCRIPT'\necho \"$1\"\nFLINTKEY_SCRIPT\n"
+        );
+        assert_eq!(
+            run("jarg"),
+            "osascript -l JavaScript - {query} <<'FLINTKEY_SCRIPT'\nfunction run(argv) { return argv[0] }\nFLINTKEY_SCRIPT\n"
+        );
+        assert_eq!(
+            run("handler"),
+            "osascript - {query} <<'FLINTKEY_SCRIPT'\non alfred_script(q)\n  say q\nend alfred_script\non run argv\nif (count of argv) > 0 then\nalfred_script(item 1 of argv)\nelse\nalfred_script(\"\")\nend if\nend run\nFLINTKEY_SCRIPT\n"
+        );
+        assert_eq!(by_id("zarg").command.params[0].name, "query");
+        assert_eq!(
+            run("count"),
+            "/bin/zsh -s -- {query} <<'FLINTKEY_SCRIPT'\n[ $# -gt 0 ] && open x\nFLINTKEY_SCRIPT\n"
+        );
+        assert_eq!(
+            reasons(&conversion),
+            [
+                "W: keyword `inline` — it writes `{query}` into the script text; only scripts that read it as an argument are converted"
+            ]
+        );
+    }
+
+    #[test]
+    fn terminal_commands_take_the_query_wherever_it_is_quoted() {
+        // Arrange
+        let workflows = [workflow(
+            "W",
+            vec![
+                keyword_taking("s", "ssh", 0),
+                object("ss", "action.terminalcommand", json!({ "script": "ssh {query}" })),
+                keyword_taking("g", "grep", 0),
+                object(
+                    "gs",
+                    "action.terminalcommand",
+                    json!({ "script": "grep -r \"{query}\" ." }),
+                ),
+            ],
+            &[("s", "ss"), ("g", "gs")],
+        )];
+
+        // Act
+        let conversion = convert(&workflows);
+
+        // Assert
+        let by_id = |id: &str| conversion.commands.iter().find(|c| c.id == id).unwrap();
+        assert!(by_id("grep").warnings.is_empty());
+        assert_eq!(
+            by_id("grep").command.action,
+            Action::Terminal {
+                run: "grep -r \"{query}\" .".into(),
+                cwd: None
+            }
+        );
+        assert_eq!(by_id("ssh").command.params.len(), 1);
+    }
+
+    #[test]
+    fn a_hotkey_is_not_merged_into_a_keyword_whose_value_is_required() {
+        // Arrange: the hotkey alone cannot fill `{query}`, so it is skipped, and the keyword stays without a hotkey.
+        let workflows = [workflow(
+            "W",
+            vec![
+                keyword_taking("k", "search", 0),
+                hotkey("h", CTRL_ALT_CMD, 1, "S"),
+                object(
+                    "u",
+                    "action.openurl",
+                    json!({ "url": "https://example.com/?q={query}" }),
+                ),
+            ],
+            &[("k", "u"), ("h", "u")],
+        )];
+
+        // Act
+        let conversion = convert(&workflows);
+
+        // Assert
+        assert_eq!(conversion.commands.len(), 1);
+        assert_eq!(conversion.commands[0].command.hotkey, None);
+        assert_eq!(
+            reasons(&conversion),
+            ["W: hotkey `ctrl+alt+cmd+s` — it uses `{query}`, but its trigger takes no text to fill it with"]
+        );
     }
 }

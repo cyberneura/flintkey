@@ -353,6 +353,20 @@ pub fn command_preview(state: State<'_, AppState>, id: String, form: CommandForm
         .map_err(problems)
 }
 
+/// What is allowed but likely a mistake in the command being edited, from the form or from its YAML: shown while
+/// typing, before anything is saved. Text that is not a valid command has no warnings (its problems show on save).
+#[tauri::command]
+pub fn command_warnings(form: Option<CommandForm>, source: Option<String>) -> Vec<String> {
+    let command = match (form, source) {
+        (Some(form), _) => form.to_command().ok(),
+        (None, Some(source)) => parse_command(&source).ok(),
+        (None, None) => None,
+    };
+    command
+        .map(|command| flintkey_core::params::warnings(&command))
+        .unwrap_or_default()
+}
+
 /// Reads raw YAML into a form, for switching from the YAML view back to the form.
 #[tauri::command]
 pub fn command_parse(source: String) -> Result<CommandForm, Problems> {
@@ -467,7 +481,11 @@ pub fn command_try(app: AppHandle, state: State<'_, AppState>, id: String) -> Re
             path: path.as_deref(),
             terminal: session.settings().terminal,
         };
-        launch::plan(&command.action, &machine).map_err(|error| vec![error.to_string()])?
+        // Nothing is typed when trying: optional parameters are empty, and a required one stops it with a reason.
+        let quoting = flintkey_core::params::Shell::of(session.os(), shell.as_deref());
+        let action = flintkey_core::params::bind(&command.action, &command.params, &[], quoting)
+            .map_err(|error| vec![format!("{error}; try it from the launcher")])?;
+        launch::plan(&action, &machine).map_err(|error| vec![error.to_string()])?
     };
     // 1Password may ask to unlock; do not hold up the main thread.
     std::thread::spawn(move || {

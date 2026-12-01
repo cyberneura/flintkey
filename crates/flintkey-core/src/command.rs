@@ -1,7 +1,7 @@
 //! The command model and the rules a command file must follow.
 //!
-//! A command file is flat YAML with common keys (`title` `keyword` `hotkey` `pin` `icon` `tags` `when`) and
-//! per-`type` keys. It is read into a mirror struct whose fields are all `Option`, so every
+//! A command file is flat YAML with common keys (`title` `keyword` `params` `help` `help_run` `hotkey` `pin` `icon`
+//! `tags` `when`) and per-`type` keys. It is read into a mirror struct whose fields are all `Option`, so every
 //! rule violation is reported with its line number instead of stopping at serde's first error.
 
 use crate::diagnostic::Diagnostic;
@@ -18,6 +18,12 @@ pub struct Command {
     pub enabled: bool,
     /// Short words that rank this command first when typed exactly. In written order.
     pub keywords: Vec<String>,
+    /// Values typed after the keyword, in order. Each is put where the action writes `{name}` ([`crate::params`]).
+    pub params: Vec<Param>,
+    /// Text shown below the launcher's input while this command's keyword is typed.
+    pub help: Option<String>,
+    /// A shell command whose output is shown as help, like `help`.
+    pub help_run: Option<String>,
     /// Global shortcut that runs this command directly. The desktop app validates the format.
     pub hotkey: Option<String>,
     /// Pinned commands come first when the search field is empty.
@@ -30,6 +36,14 @@ pub struct Command {
     /// The OSes this command appears on. Empty means all.
     pub os: BTreeSet<Os>,
     pub action: Action,
+}
+
+/// One value the command takes after its keyword.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Param {
+    pub name: String,
+    /// A command whose required value is missing does not run.
+    pub required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +134,9 @@ pub(crate) const TYPE_KEYS: [(&str, &[&str]); 6] = [
 struct RawCommand {
     title: Option<Spanned<String>>,
     keyword: Option<Spanned<OneOrMany>>,
+    params: Option<Spanned<Vec<Spanned<RawParam>>>>,
+    help: Option<Spanned<String>>,
+    help_run: Option<Spanned<String>>,
     hotkey: Option<Spanned<String>>,
     icon: Option<Spanned<String>>,
     tags: Option<Spanned<OneOrMany>>,
@@ -134,6 +151,13 @@ struct RawCommand {
     enabled: Option<Spanned<Flag>>,
     pin: Option<Spanned<Flag>>,
     when: Option<RawWhen>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawParam {
+    name: Option<String>,
+    required: Option<Flag>,
 }
 
 #[derive(Deserialize)]
@@ -318,6 +342,44 @@ fn non_blank_list(key: &str, value: Option<Spanned<OneOrMany>>, problems: &mut V
     out
 }
 
+/// A parameter name: what `{name}` refers to. Kept to characters that never appear next to braces in shell
+/// syntax (`${a:-b}`, `{a,b}`), so ordinary script text is not taken for a placeholder.
+pub(crate) fn is_param_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn read_params(params: Spanned<Vec<Spanned<RawParam>>>, problems: &mut Vec<Diagnostic>) -> Vec<Param> {
+    let mut out: Vec<Param> = Vec::new();
+    for item in params.value {
+        let (line, column) = position(&item);
+        let at = |message: String| Diagnostic::at(line, column, message);
+        let raw = item.value;
+        let Some(name) = raw.name else {
+            problems.push(at("each parameter needs a `name`".into()));
+            continue;
+        };
+        if !is_param_name(&name) {
+            problems.push(at(format!(
+                "parameter name `{name}` may only use letters, digits, `-` and `_`"
+            )));
+            continue;
+        }
+        if out.iter().any(|param| param.name == name) {
+            problems.push(at(format!("`params` lists `{name}` twice")));
+            continue;
+        }
+        let required = raw.required.is_some_and(|required| required.0);
+        if required && let Some(optional) = out.iter().find(|param| !param.required) {
+            problems.push(at(format!(
+                "required parameter `{name}` comes after optional `{}`: values are typed in order",
+                optional.name
+            )));
+        }
+        out.push(Param { name, required });
+    }
+    out
+}
+
 pub(crate) fn has_url_scheme(url: &str) -> bool {
     let Some((scheme, _)) = url.split_once(':') else {
         return false;
@@ -351,7 +413,15 @@ pub fn parse_command(source: &str) -> Result<Command, Vec<Diagnostic>> {
         raw.keyword.map(|value| as_written(value, source)),
         &mut problems,
     );
+    let hotkey_position = raw.hotkey.as_ref().map(position);
     let hotkey = non_blank("hotkey", raw.hotkey, &mut problems);
+    let help = non_blank("help", raw.help, &mut problems);
+    let help_run = non_blank("help_run", raw.help_run, &mut problems);
+    let params_position = raw.params.as_ref().map(position);
+    let params = raw
+        .params
+        .map(|params| read_params(params, &mut problems))
+        .unwrap_or_default();
     let icon = non_blank("icon", raw.icon, &mut problems);
     let tags = non_blank_list("tags", raw.tags.map(|value| as_written(value, source)), &mut problems);
 
@@ -478,11 +548,48 @@ pub fn parse_command(source: &str) -> Result<Command, Vec<Diagnostic>> {
         }
     }
 
+    if let Some((line, column)) = params_position {
+        if keywords.is_empty() && !params.is_empty() {
+            problems.push(Diagnostic::at(
+                line,
+                column,
+                "`params` needs a `keyword`: the values are typed after it",
+            ));
+        }
+        if let Some(action) = &action {
+            for param in &params {
+                if !crate::params::uses(action, &param.name, &os) {
+                    problems.push(Diagnostic::at(
+                        line,
+                        column,
+                        format!(
+                            "parameter `{}` is not used: write `{{{}}}` where its value goes",
+                            param.name, param.name
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    if let (Some((line, column)), Some(param)) = (hotkey_position, params.iter().find(|param| param.required)) {
+        problems.push(Diagnostic::at(
+            line,
+            column,
+            format!(
+                "a command with a required parameter (`{}`) cannot have a `hotkey`: the hotkey has no way to type it",
+                param.name
+            ),
+        ));
+    }
+
     match (title, action) {
         (Some(title), Some(action)) if problems.is_empty() => Ok(Command {
             title,
             enabled: raw.enabled.is_none_or(|enabled| enabled.value.0),
             keywords,
+            params,
+            help,
+            help_run,
             hotkey,
             pin: raw.pin.is_some_and(|pin| pin.value.0),
             icon,
@@ -539,6 +646,9 @@ when:
                 title: "Deploy blog".into(),
                 enabled: true,
                 keywords: vec!["deploy".into(), "blog".into()],
+                params: Vec::new(),
+                help: None,
+                help_run: None,
                 hotkey: Some("ctrl+alt+cmd+d".into()),
                 pin: true,
                 icon: None,
@@ -990,5 +1100,127 @@ when:
         // Assert
         assert_eq!(problems.len(), 1);
         assert!(problems[0].line.is_some());
+    }
+
+    #[test]
+    fn params_and_help_are_read() {
+        // Arrange
+        let source = "\
+title: GitHub
+keyword: github
+params:
+  - name: repo-name
+    required: yes
+  - name: path
+help: |
+  Opens a repository.
+  Without a name, the organization.
+help_run: gh repo list example
+type: url
+url: https://github.com/example/{repo-name}/{path}
+";
+
+        // Act
+        let command = parse_command(source).unwrap();
+
+        // Assert
+        assert_eq!(
+            command.params,
+            [
+                Param {
+                    name: "repo-name".into(),
+                    required: true
+                },
+                Param {
+                    name: "path".into(),
+                    required: false
+                }
+            ]
+        );
+        assert_eq!(
+            command.help.as_deref(),
+            Some("Opens a repository.\nWithout a name, the organization.\n")
+        );
+        assert_eq!(command.help_run.as_deref(), Some("gh repo list example"));
+    }
+
+    #[test]
+    fn param_rules_are_checked() {
+        // Arrange
+        let source = "\
+title: A
+keyword: a
+params:
+  - name: q
+  - name: q
+  - name: has space
+  - required: true
+  - name: must
+    required: true
+  - name: unused
+type: script
+run: echo {q} {must} ${unused}
+";
+
+        // Act
+        let found = messages(source);
+
+        // Assert
+        assert_eq!(
+            found,
+            [
+                "line 4, column 3: parameter `unused` is not used: write `{unused}` where its value goes",
+                "line 5, column 5: `params` lists `q` twice",
+                "line 6, column 5: parameter name `has space` may only use letters, digits, `-` and `_`",
+                "line 7, column 5: each parameter needs a `name`",
+                "line 8, column 5: required parameter `must` comes after optional `q`: values are typed in order",
+            ]
+        );
+    }
+
+    #[test]
+    fn params_need_a_keyword_and_a_required_one_rules_out_a_hotkey() {
+        // Arrange
+        let source = "\
+title: A
+hotkey: ctrl+alt+a
+params:
+  - name: q
+    required: true
+type: url
+url: https://example.com/?q={q}
+";
+
+        // Act
+        let found = messages(source);
+
+        // Assert
+        assert_eq!(
+            found,
+            [
+                "line 2, column 9: a command with a required parameter (`q`) cannot have a `hotkey`: the hotkey has no way to type it",
+                "line 4, column 3: `params` needs a `keyword`: the values are typed after it",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_optional_parameter_allows_a_hotkey() {
+        // Arrange
+        let source = "\
+title: A
+keyword: a
+hotkey: ctrl+alt+a
+params:
+  - name: q
+type: url
+url: https://example.com/?q={q}
+";
+
+        // Act
+        let command = parse_command(source);
+
+        // Assert
+        assert!(command.is_ok(), "{command:?}");
     }
 }
