@@ -5,7 +5,8 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
 ## Layout
 
 - `crates/flintkey-core`: Core that does not depend on a rendering engine. Reading, writing and validating settings,
-  actions, secrets, search, and conversion from Alfred (`alfred.rs`; the CLI turns the plist into JSON with `plutil`
+  actions, parameters (`params.rs`: splitting the input, putting values into actions, warnings), secrets, search, and
+  conversion from Alfred (`alfred.rs`; the CLI turns the plist into JSON with `plutil`
   and passes that in).
   - `examples/flintkey.rs`: CLI (`list` / `plan` / `run` / `import-alfred`).
 - `spikes/`: Experiments behind design decisions. Not part of the workspace (`exclude` in `Cargo.toml`).
@@ -20,9 +21,11 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
   - `src-tauri/src/hotkeys.rs`: Decides the set of shortcuts to register from the hotkeys in the settings (pure functions).
   - `src-tauri/src/panel.rs`: Replaces the window with an NSPanel on macOS.
   - `src-tauri/src/watch.rs`: Watches the configuration folder; a change reloads the files and the hotkeys.
+  - `src-tauri/src/help.rs`: Runs a command's `help_run` (time limit, process group) and cleans its output.
   - `src-tauri/src/settings_ui.rs`: Commands for the settings window. `forms.rs` converts its forms to and from
     the core types (pure functions).
-  - `src/`: The launcher window's page. Key handling is in `src/lib/keys.ts`.
+  - `src/`: The launcher window's page. Key handling is in `src/lib/keys.ts`; the hint after a keyword and Enter on
+    a missing value in `src/lib/params.ts` (the same splitting rule as the core's `params.rs`).
   - `src/settings/` and `settings.html`: The settings window's page. Hotkey strings are read and written in
     `src/lib/hotkey.ts`.
 - `skills/flintkey/SKILL.md`: The skill for AI coding agents that edit the configuration files. Distributed with
@@ -39,6 +42,11 @@ pnpm -C apps/desktop check
 ```
 
 The `cargo` commands pass even if the page has not been built (development builds do not embed the page).
+
+CI also runs clippy on Windows, where an item used only by `#[cfg(unix)]` code is reported as unused. The core can be
+checked for Windows locally (`cargo clippy -p flintkey-core --all-targets --target x86_64-pc-windows-msvc -- -D
+warnings`); the desktop crate cannot (Tauri's build script fails when cross-compiling), so look over its `cfg` code
+for items left unused on the other OS.
 
 `.j-menu.yaml` has entries for Tauri dev / Local deploy / installing the CLI / migrating from Alfred (a list that writes nothing) / clippy.
 Local deploy (`apps/desktop/scripts/local-deploy.sh`) builds the `.app` and, after verifying the Developer ID signature,
