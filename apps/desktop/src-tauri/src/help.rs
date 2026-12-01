@@ -150,7 +150,8 @@ enum Exit {
     Running,
     /// Exited and not reaped yet.
     Exited,
-    /// Reaped by the system (`SIGCHLD` ignored): its id may already be another process's.
+    /// Reaped by the system (`SIGCHLD` ignored): its id may already be another process's. Only `waitid` tells.
+    #[cfg_attr(windows, allow(dead_code))]
     Gone,
 }
 
