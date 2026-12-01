@@ -114,12 +114,23 @@ help_run: gh repo list example --limit 20
 
 - Each item of `params` has `name` and, optionally, `required: true` (a command whose required value is missing does
   not run). Names use ASCII letters, digits, `-` and `_`.
+- The keyword is matched ignoring case, as the whole input or followed by whitespace (`gh` and `gh x` match, `ghx`
+  does not). Avoid a keyword that is another command's keyword plus a space and more: `git log` is listed first only
+  when typed exactly; with values after it (`git log main`), the `git` command can come first and take `log main`.
 - The text after the keyword is split at whitespace, one word per parameter in order; the last one takes the rest of
   the line, spaces included. Only the last value can contain a space.
+- While the keyword is typed, the launcher shows the values still to type (`<name>` required, `[name]` optional).
+  Enter with a required value missing does not run the command; it leaves the input ready for the value (the
+  keyword and a space when the keyword was not typed in full).
 - Write `{name}` where the value goes, in `url`, an `args` item, `run` or `cwd`. The app writes the value the way the
-  place needs: percent-encoded in `url` (`/` kept after the host), quoted in `run` for the quotes it stands in (so
-  `echo {name}` and `echo "say {name}"` both work), as typed in `args` and `cwd`. A missing optional value becomes
-  nothing. `${name}` is shell syntax and is never replaced.
+  place needs: percent-encoded in `url` (`/` kept after the host and encoded inside it), quoted in `run` for the
+  quotes it stands in and for the shell that runs it (sh/bash/zsh or fish on macOS and Linux, PowerShell on Windows),
+  so `echo {name}` and `echo "say {name}"` both work, and as typed in `args` and `cwd`.
+- A missing optional value becomes nothing, not an empty argument: an `args` item made only of placeholders that got
+  nothing is left out, and a `cwd` that ends up empty means no folder. Quotes written around it in `run` stay, so
+  `"{name}"` gives an empty argument.
+- Only `{name}` of a declared parameter is replaced. `${name}` is shell syntax, `{}` and `{other}` stay as written,
+  and in `run` a `{name}` escaped outside single quotes (`\{name}`, `` `{name} `` in PowerShell) stays as written too.
 - In `run`, do not put `{name}` inside `$(…)` within double quotes, backquotes, `$'…'`, `$((…))`, a here-document
   (a here-string in PowerShell) or a comment, and keep quotes out of comments before it: the value is not quoted
   there and can run as a command. `check` warns about it (`warning: ` lines).
