@@ -64,20 +64,23 @@
   const ghost = $derived(current && !composing ? hint(current.keywords, current.params, query) : '');
   /** The command whose keyword is typed, when it has help. */
   const helpFor = $derived(current?.help && afterKeyword(current.keywords, query) !== null ? current.id : null);
-  /** Counts changes to the files on disk: the help is fetched again after one. */
-  let filesChanged = $state(0);
+  /**
+   * Counts the times the files were read again (after a showing began, or after they changed on disk). The app
+   * forgets `help_run` output then, so help asked for before is asked for again.
+   */
+  let filesRead = $state(0);
   let help = $state<{ id: string; epoch: number; token: number; help: Help | null; loading: boolean } | null>(null);
   /** Numbers each request for help, so an answer to an earlier one (from a previous showing) is not shown. */
   let helpTokens = 0;
   /**
    * Help asked for while the launcher is shown, by command id, so typing a keyword again (even while its `help_run`
-   * still runs) does not run it again. Emptied when the window hides and when the files change.
+   * still runs) does not run it again. Emptied when the window hides and when the files are read again.
    */
   const helpAsked = new Map<string, Promise<Help | null>>();
 
   $effect(() => {
     const id = helpFor;
-    const epoch = filesChanged;
+    const epoch = filesRead;
     if (id === null) {
       help = null;
       return;
@@ -246,6 +249,8 @@
       // The list read after this showing began, or after the files changed on disk, is ready. A hidden window
       // loads it when shown.
       listen('launcher-refreshed', () => {
+        helpAsked.clear();
+        filesRead += 1;
         if (showing !== 0) refresh();
       }),
       listen('config-changed', () => {
@@ -254,7 +259,7 @@
         Object.values(iconStates).forEach((state) => state !== 'failed' && URL.revokeObjectURL(state));
         iconStates = {};
         helpAsked.clear();
-        filesChanged += 1;
+        filesRead += 1;
         if (showing !== 0) refresh();
       }),
       // Clear on hide so the previous input does not flash when the window next appears.

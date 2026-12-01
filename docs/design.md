@@ -481,8 +481,9 @@ command can have both: the text comes first.
   `SIGCHLD` ignored (children reaped by the system), no signal is sent at all, and a command that runs too long keeps
   running. On Windows only the command itself is stopped (Windows finds children by a recorded parent id, which may
   belong to an earlier process), so what it started keeps running.
-- The launcher asks for a command's help once while it is shown (typing the keyword again uses the same answer, even
-  while `help_run` still runs), and again after the files change.
+- The launcher asks for a command's help once per reading of the files (typing the keyword again uses the same
+  answer, even while `help_run` still runs), and again when the files have been read again: after the reading that
+  starts each showing, and after a change on disk.
 - Its standard output is shown, or its standard error when the output is empty (many tools print their usage
   there). A failing exit status is ignored if something was printed (`tool --help` often exits with `1` or `2`).
   Terminal colors and cursor movement are removed, and the text is cut at 200 lines or 32 KB.
