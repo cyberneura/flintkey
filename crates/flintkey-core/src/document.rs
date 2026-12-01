@@ -47,6 +47,9 @@ fn fields(command: &Command) -> Fields {
                 if param.required {
                     fields.push(("required", Node::Flag(true)));
                 }
+                if param.raw {
+                    fields.push(("raw", Node::Flag(true)));
+                }
                 fields
             })
             .collect();
@@ -1151,10 +1154,12 @@ when:
                 crate::Param {
                     name: "repo".into(),
                     required: true,
+                    raw: false,
                 },
                 crate::Param {
                     name: "path".into(),
                     required: false,
+                    raw: true,
                 },
             ],
             help: Some("Opens a repository.\nThe path is optional.\n".into()),
@@ -1185,6 +1190,7 @@ params:
   - name: repo
     required: true
   - name: path
+    raw: true
 type: url
 url: https://github.com/example/{repo}/{path}
 help: |

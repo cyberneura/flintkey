@@ -301,6 +301,7 @@ mod tests {
         stored.command.params = vec![crate::Param {
             name: "q".into(),
             required: false,
+            raw: false,
         }];
         stored
     }

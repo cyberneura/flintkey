@@ -106,7 +106,8 @@ pub fn warnings(command: &crate::Command) -> Vec<String> {
             ""
         };
         fill(run, Some(shell), |name, at, quote| {
-            if !command.params.iter().any(|param| param.name == name) {
+            // A raw value is unquoted by choice, wherever it stands.
+            if !command.params.iter().any(|param| param.name == name && !param.raw) {
                 return None;
             }
             let place = match contexts.get(&at).copied() {
@@ -536,7 +537,8 @@ pub fn usage(params: &[Param]) -> String {
 }
 
 /// The action with every `{name}` replaced by its value. A missing optional value is replaced by nothing (not by
-/// `''`, which a program would see as an empty argument). `shell` decides how values are quoted in `run`.
+/// `''`, which a program would see as an empty argument). `shell` decides how values are quoted in `run`; a `raw`
+/// parameter's value is put in as typed everywhere.
 pub fn bind(action: &Action, params: &[Param], values: &[String], shell: Shell) -> Result<Action, String> {
     if params.is_empty() {
         return Ok(action.clone());
@@ -548,10 +550,16 @@ pub fn bind(action: &Action, params: &[Param], values: &[String], shell: Shell) 
         let index = params.iter().position(|param| param.name == name)?;
         Some(values.get(index).map(String::as_str).unwrap_or_default())
     };
+    let raw = |name: &str| params.iter().any(|param| param.name == name && param.raw);
     let plain = |text: &str| fill(text, None, |name, _, _| value(name).map(str::to_string));
     let run = |text: &str| {
         fill(text, Some(shell), |name, _, quote| {
-            Some(quoted(value(name)?, shell, quote))
+            let value = value(name)?;
+            Some(if raw(name) {
+                value.to_string()
+            } else {
+                quoted(value, shell, quote)
+            })
         })
     };
     // A folder made only of placeholders that got nothing is no folder, not the empty path (which cannot be entered).
@@ -561,7 +569,12 @@ pub fn bind(action: &Action, params: &[Param], values: &[String], shell: Shell) 
             let host_ends = authority_end(url);
             Action::Url {
                 url: fill(url, None, |name, at, _| {
-                    value(name).map(|value| percent_encode(value, at >= host_ends))
+                    let value = value(name)?;
+                    Some(if raw(name) {
+                        value.to_string()
+                    } else {
+                        percent_encode(value, at >= host_ends)
+                    })
                 }),
             }
         }
@@ -749,6 +762,7 @@ mod tests {
         Param {
             name: name.into(),
             required,
+            raw: false,
         }
     }
 
@@ -911,6 +925,66 @@ mod tests {
             cwd: None,
             env: BTreeMap::new(),
         }
+    }
+
+    fn raw(name: &str) -> Param {
+        Param {
+            raw: true,
+            ..param(name, false)
+        }
+    }
+
+    #[test]
+    fn raw_values_in_run_are_written_as_typed_in_every_quote_and_shell() {
+        // Arrange
+        let action = script(r#"github {args} "{args}" '{args}' {v}"#);
+        let params = [param("v", true), raw("args")];
+        let values = ["x y".to_string(), "my-repo 123 $HOME".to_string()];
+
+        // Act
+        let found: Vec<String> = [Shell::Posix, Shell::Fish, Shell::PowerShell]
+            .into_iter()
+            .map(|shell| run_of(bind(&action, &params, &values, shell).unwrap()))
+            .collect();
+
+        // Assert
+        assert_eq!(
+            found,
+            [
+                r#"github my-repo 123 $HOME "my-repo 123 $HOME" 'my-repo 123 $HOME' 'x y'"#,
+                r#"github my-repo 123 $HOME "my-repo 123 $HOME" 'my-repo 123 $HOME' 'x y'"#,
+                r#"github my-repo 123 $HOME "my-repo 123 $HOME" 'my-repo 123 $HOME' 'x y'"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_raw_value_leaves_nothing() {
+        // Act
+        let bound = bind(&script("github {args}"), &[raw("args")], &[], Shell::Posix).unwrap();
+
+        // Assert
+        assert_eq!(run_of(bound), "github ");
+    }
+
+    #[test]
+    fn raw_values_in_url_are_not_percent_encoded() {
+        // Arrange
+        let action = Action::Url {
+            url: "https://example.com/search?{query}&page={page}".into(),
+        };
+        let params = [raw("query"), param("page", false)];
+
+        // Act
+        let bound = bind(&action, &params, &["q=a&sort=new".into(), "2 3".into()], Shell::Posix).unwrap();
+
+        // Assert
+        assert_eq!(
+            bound,
+            Action::Url {
+                url: "https://example.com/search?q=a&sort=new&page=2%203".into()
+            }
+        );
     }
 
     #[test]
@@ -1119,11 +1193,15 @@ mod tests {
     }
 
     fn lint(run: &str, os: &[Os]) -> Vec<String> {
+        lint_with(run, os, vec![param("v", true), param("w", false)])
+    }
+
+    fn lint_with(run: &str, os: &[Os], params: Vec<Param>) -> Vec<String> {
         let command = crate::Command {
             title: "T".into(),
             enabled: true,
             keywords: vec!["t".into()],
-            params: vec![param("v", true), param("w", false)],
+            params,
             help: None,
             help_run: None,
             hotkey: None,
@@ -1138,6 +1216,27 @@ mod tests {
 
     fn posix(run: &str) -> Vec<String> {
         lint(run, &[Os::Macos])
+    }
+
+    #[test]
+    fn raw_parameters_are_not_warned_about() {
+        // Arrange
+        let mut params = vec![param("v", true), raw("w")];
+        let run = "echo \"$(basename {w})\" `echo {v}`";
+
+        // Act
+        let both = lint_with(run, &[Os::Macos], params.clone());
+        params[0].raw = true;
+        let none = lint_with(run, &[Os::Macos], params);
+
+        // Assert
+        assert_eq!(
+            both,
+            [
+                "`{v}` is inside backquotes in `run`: Flintkey cannot quote a value there, so text in it such as `;` or `$(…)` may run as a command"
+            ]
+        );
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[test]

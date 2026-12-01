@@ -44,6 +44,9 @@ pub struct Param {
     pub name: String,
     /// A command whose required value is missing does not run.
     pub required: bool,
+    /// The value is put in as typed: not quoted in `run`, not percent-encoded in `url`. In `run` the shell then splits
+    /// it into words and reads `;`, `*` or `$(…)` in it, which is how several arguments are passed at once.
+    pub raw: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +161,7 @@ struct RawCommand {
 struct RawParam {
     name: Option<String>,
     required: Option<Flag>,
+    raw: Option<Flag>,
 }
 
 #[derive(Deserialize)]
@@ -375,7 +379,11 @@ fn read_params(params: Spanned<Vec<Spanned<RawParam>>>, problems: &mut Vec<Diagn
                 optional.name
             )));
         }
-        out.push(Param { name, required });
+        out.push(Param {
+            name,
+            required,
+            raw: raw.raw.is_some_and(|flag| flag.0),
+        });
     }
     out
 }
@@ -1129,11 +1137,13 @@ url: https://github.com/example/{repo-name}/{path}
             [
                 Param {
                     name: "repo-name".into(),
-                    required: true
+                    required: true,
+                    raw: false,
                 },
                 Param {
                     name: "path".into(),
-                    required: false
+                    required: false,
+                    raw: false,
                 }
             ]
         );

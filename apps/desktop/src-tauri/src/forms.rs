@@ -53,6 +53,7 @@ pub struct CommandForm {
 pub struct FormParam {
     pub name: String,
     pub required: bool,
+    pub raw: bool,
 }
 
 impl Default for CommandForm {
@@ -117,6 +118,7 @@ impl CommandForm {
                 .map(|param| FormParam {
                     name: param.name.clone(),
                     required: param.required,
+                    raw: param.raw,
                 })
                 .collect(),
             help: command.help.clone().unwrap_or_default(),
@@ -205,6 +207,7 @@ impl CommandForm {
                 .map(|param| Param {
                     name: param.name.trim().to_string(),
                     required: param.required,
+                    raw: param.raw,
                 })
                 .collect(),
             help: optional(&self.help),
@@ -233,7 +236,7 @@ mod tests {
             "title: Deploy\ntype: script\nrun: |\n  fab deploy\ncwd: ~/blog\nenv:\n  A: op://Private/A/token\n  B: ''\n",
             "title: Logs\ntype: terminal\nrun: tail -f log\ncwd: /var/log\n",
             "title: Off\nenabled: false\ntype: url\nurl: https://example.com\n",
-            "title: GitHub\nkeyword: gh\nparams:\n  - name: repo\n    required: true\n  - name: path\ntype: url\nurl: https://github.com/x/{repo}/{path}\nhelp: |\n  Opens a repository.\n  Path is optional.\nhelp_run: gh repo list x\n",
+            "title: GitHub\nkeyword: gh\nparams:\n  - name: repo\n    required: true\n  - name: path\n    raw: true\ntype: url\nurl: https://github.com/x/{repo}/{path}\nhelp: |\n  Opens a repository.\n  Path is optional.\nhelp_run: gh repo list x\n",
         ];
 
         for source in sources {

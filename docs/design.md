@@ -421,8 +421,8 @@ help_run: gh repo list example --limit 20
 
 `github` opens the organization, `github flintkey` the repository, `github flintkey issues` its issues.
 
-- `params` is a list of `name` (required) and `required` (default `false`). A name uses ASCII letters, digits, `-`
-  and `_`. A command whose required value is missing does not run.
+- `params` is a list of `name` (required), `required` (default `false`) and `raw` (default `false`). A name uses
+  ASCII letters, digits, `-` and `_`. A command whose required value is missing does not run.
 - What follows the keyword is split at whitespace, one word per parameter in order. The last parameter takes the
   rest of the line, spaces included (`google how to tie a tie`). There is no quoting in the input, so only the last
   value can contain a space.
@@ -440,6 +440,13 @@ help_run: gh repo list example --limit 20
   argument. `${name}` is shell syntax and is not replaced; nor is `{word}` when no parameter has that name, or when
   it is escaped for the shell in `run` (`\{word}`; `` `{word} `` in PowerShell), so `awk '{print $1}'` and `{a,b}`
   are left alone. A placeholder counts as used if the shell of one of the command's OSes (`when.os`) replaces it.
+- `raw: true` puts the value in as typed everywhere: not quoted in `run`, whatever quotes it stands in, and not
+  percent-encoded in `url`. In `run` the shell then reads it, so a last parameter with `raw` passes the rest of the
+  line as separate arguments (`run: github {args}` with `github my-repo 123` runs `github my-repo 123`), and `;`,
+  `*`, quotes or `$(…)` in it act as shell syntax. A quote in a raw value also changes how the shell reads the
+  values after it, which Flintkey quoted for the template alone. Raw placeholders get no warning (below). A value
+  that is not valid shell syntax, such as an unclosed quote, makes the command fail, which a `script` command does
+  silently.
 - Limits of `run`: only plain text, `'…'` and `"…"` are followed, as on one command line. Inside `$(…)` within
   double quotes, backquotes, `$'…'`, `$((…))`, a here-document (a here-string in PowerShell) or a comment the value is
   written as if it stood outside quotes, and quotes inside a comment or a here-document throw off what follows. Text
@@ -838,7 +845,7 @@ Used for the launcher hotkey and for command hotkeys.
   the YAML into the form.
 - New: the file name (id) defaults to the title in lowercase with hyphens. An id that is already taken is refused,
   so a new command never overwrites a file.
-- Parameters (name, required), Help and Help command fields. A parameter row with an empty name is not saved.
+- Parameters (name, required, as typed), Help and Help command fields. A parameter row with an empty name is not saved.
 - Try runs the saved command once without counting it as a use, with nothing typed for its parameters (a required
   one stops it with a reason). Show in Finder reveals the file. Delete asks for a
   second click.

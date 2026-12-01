@@ -605,6 +605,13 @@
                   <input type="checkbox" data-annotate="command-param-required-{index}" bind:checked={param.required} />
                   Required
                 </label>
+                <label
+                  class="flex items-center gap-1.5 text-sm text-zinc-300"
+                  title="Put the value in as typed: not quoted in the command, not encoded in the URL. The shell splits it into arguments."
+                >
+                  <input type="checkbox" data-annotate="command-param-raw-{index}" bind:checked={param.raw} />
+                  As typed
+                </label>
                 <button
                   type="button"
                   data-annotate="command-param-remove-{index}"
@@ -618,7 +625,7 @@
               type="button"
               data-annotate="command-param-add"
               class="self-start text-sm text-zinc-400 underline hover:text-zinc-100"
-              onclick={() => (form.params = [...form.params, { name: '', required: false }])}>Add parameter</button
+              onclick={() => (form.params = [...form.params, { name: '', required: false, raw: false }])}>Add parameter</button
             >
           </div>
 

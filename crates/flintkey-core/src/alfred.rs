@@ -245,6 +245,7 @@ pub fn convert(workflows: &[Workflow]) -> Conversion {
                 vec![Param {
                     name: QUERY.into(),
                     required: argument == Argument::Required,
+                    raw: false,
                 }]
             } else {
                 Vec::new()
@@ -1493,7 +1494,8 @@ mod tests {
             search.params,
             [Param {
                 name: "query".into(),
-                required: true
+                required: true,
+                raw: false,
             }]
         );
         assert_eq!(
