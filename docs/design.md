@@ -760,7 +760,7 @@ With `quick_translate` in `settings.yaml`, the launcher translates what is typed
   detected and target languages, the translation, and the IPA of the English side when either side is English.
 - The answer is shown below the input, with the pronunciation. Enter copies the translation (as the calculator
   does) and hides the window; Speak reads it aloud (`say` with a voice for the language on macOS, System.Speech on
-  Windows; no button on Linux); the modifier + Enter again translates again (a held-down repeat does not). Typing
+  Windows; no button on Linux); the modifier + Enter again translates again (a held-down repeat is ignored, and does not reach Enter either). Typing
   hides the answer; it comes back if the text is the same again. When the settings change while the window is open,
   a shown answer goes away.
 - The request is made with curl. The URL, headers (with the API key) and body go through curl's standard input

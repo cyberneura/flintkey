@@ -35,8 +35,6 @@ export interface KeyState {
   ctrlKey: boolean;
   shiftKey: boolean;
   metaKey: boolean;
-  /** Held down long enough to repeat: never translates again. */
-  repeat?: boolean;
 }
 
 /** `KeyboardEvent.key` of each modifier. */
@@ -53,10 +51,11 @@ export function isModifierKey(key: string, modifier: Modifier): boolean {
 
 /**
  * Whether the key press is Enter with the modifier (and no other modifier), outside IME composition. WebKit sends
- * the Enter that commits composition with `isComposing: false`, so keyCode is checked too.
+ * the Enter that commits composition with `isComposing: false`, so keyCode is checked too. Also true for a
+ * held-down repeat: the caller consumes it without translating again, so it never reaches the plain Enter.
  */
 export function isTranslateKey(input: KeyState, modifier: Modifier): boolean {
-  if (input.key !== 'Enter' || input.repeat || isImeKey(input)) {
+  if (input.key !== 'Enter' || isImeKey(input)) {
     return false;
   }
   const others = (['alt', 'ctrl', 'shift', 'meta'] as Modifier[]).filter((other) => other !== modifier);

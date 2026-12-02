@@ -31,8 +31,9 @@ describe('isTranslateKey', () => {
     expect(isTranslateKey(key({ altKey: true, keyCode: 229 }), 'alt')).toBe(false);
   });
 
-  it('ignores a held-down repeat', () => {
-    expect(isTranslateKey(key({ altKey: true, repeat: true }), 'alt')).toBe(false);
+  it('still recognizes a held-down repeat, so it is consumed rather than run', () => {
+    const repeated = { ...key({ altKey: true }), repeat: true };
+    expect(isTranslateKey(repeated, 'alt')).toBe(true);
   });
 });
 

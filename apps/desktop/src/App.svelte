@@ -289,7 +289,8 @@
     }
     if (translateSettings && isTranslateKey(event, translateSettings.modifier)) {
       event.preventDefault();
-      startTranslation();
+      // Holding the keys repeats them: one translation, and the repeats must not run the selected row either.
+      if (!event.repeat) startTranslation();
       return;
     }
     const intent = intentFor(event);
