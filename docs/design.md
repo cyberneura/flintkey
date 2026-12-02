@@ -828,9 +828,16 @@ CLI, Claude Code (`claude`) or Codex (`codex app-server`), with what is typed as
     outside the sandbox (MCP tools, hooks, Claude Code's `sandbox.excludedCommands`, Codex's approval rules in
     `~/.codex/rules`). Claude Code gets `--setting-sources ""` and `--strict-mcp-config`. Codex's app-server always
     reads its config and rules, so the features that run commands, hooks, plugins, app connectors, browser and
-    computer use and sub-agents are turned off (`--disable …`), `notify` is cleared (`-c notify=[]`), and each MCP
-    server in `~/.codex/config.toml` is turned off by name; after the start the page asks Codex for its MCP servers
-    and does not begin while one with tools is left. As a result, isolated Codex can only answer: it cannot run
+    computer use and sub-agents are turned off (`--disable …`), `notify` is cleared (`-c notify=[]`), and every MCP
+    server Codex could load is turned off by name (`-c mcp_servers.<name>.enabled=false`): those in the user's
+    `config.toml` and those in the project config `.codex/config.toml` of the chat folder and of every folder above it
+    (Codex reads project layers from its folder up to the project root of a trusted project; all ancestors are a
+    superset). A server only a project config names also gets a placeholder transport of its kind
+    (`command="false"` or a local `url` that is never contacted): Codex reads the config without the project layer
+    for `mcpServerStatus/list`, and refuses an entry that has only `enabled`. Any of those files that cannot be read
+    or parsed, or a server name that is not a bare TOML key (letters, digits, `-`, `_`), refuses the start instead of
+    being skipped. Codex has no option to skip project config layers that we could confirm, so there is no override
+    for that. After the start the page asks Codex for its MCP servers and does not begin while one with tools is left. As a result, isolated Codex can only answer: it cannot run
     commands or read files. Codex is started as `env CODEX_HOME=<folder> codex …` after the login shell's startup
     files, with the folder whose `config.toml` the app read, so a `CODEX_HOME` set by the shell cannot bring in MCP
     servers the app did not turn off.

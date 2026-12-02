@@ -454,7 +454,7 @@ const CODEX_ISOLATED_FEATURES: [&str; 12] = [
 
 /// Codex's sandbox, approval policy and model are passed by the page in `thread/start`.
 /// `mcp_servers`: the MCP servers to turn off when the user's settings are not loaded.
-fn codex_arguments(inherit: bool, mcp_servers: &[String]) -> Vec<String> {
+fn codex_arguments(inherit: bool, mcp_servers: &[McpServer]) -> Vec<String> {
     let mut arguments: Vec<String> = ["codex", "app-server"].into_iter().map(String::from).collect();
     if inherit {
         return arguments;
@@ -466,36 +466,119 @@ fn codex_arguments(inherit: bool, mcp_servers: &[String]) -> Vec<String> {
     arguments.extend(["-c".to_string(), "notify=[]".to_string()]);
     // MCP servers survive turning features off and `mcp_servers={}`; turn each off by name.
     for server in mcp_servers {
-        arguments.extend(["-c".to_string(), format!("mcp_servers.{server}.enabled=false")]);
+        let name = &server.name;
+        arguments.extend(["-c".to_string(), format!("mcp_servers.{name}.enabled=false")]);
+        // A server only a project config names: Codex also reads the config without the project layer (for
+        // `mcpServerStatus/list`), where `enabled` alone is an entry with no transport, which it refuses. A placeholder
+        // of the same kind keeps that valid; the project's own value is replaced and the server stays off.
+        match server.placeholder {
+            Some(Transport::Command) => {
+                arguments.extend(["-c".to_string(), format!("mcp_servers.{name}.command=\"false\"")]);
+            }
+            Some(Transport::Url) => {
+                arguments.extend([
+                    "-c".to_string(),
+                    format!("mcp_servers.{name}.url=\"{PLACEHOLDER_URL}\""),
+                ]);
+            }
+            Some(Transport::Unknown) | None => {}
+        }
     }
     arguments
 }
 
-/// The MCP servers in Codex's config file; none when there is no file. An unreadable file, or a name that cannot be
-/// written in `-c`, is an error, so Codex never starts with a server left on.
+/// Never contacted: the server it stands in for is disabled.
+const PLACEHOLDER_URL: &str = "http://127.0.0.1:9/disabled";
+
+/// How an MCP server entry is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    /// A local program (`command`).
+    Command,
+    /// A server over HTTP (`url`).
+    Url,
+    /// Neither: Codex refuses the entry itself.
+    Unknown,
+}
+
+/// An MCP server to turn off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct McpServer {
+    name: String,
+    /// For a server the user's config does not name (only a project config does), the kind of transport to put in
+    /// its place.
+    placeholder: Option<Transport>,
+}
+
+/// The MCP servers Codex may load when started in `cwd`: those in the user's config (`home_config`, in the
+/// `CODEX_HOME` Codex is started with) and in the project config `.codex/config.toml` of `cwd` and of every folder
+/// above it. Codex reads project layers from the folder it runs in up to the project root (for a trusted project);
+/// every ancestor up to the root of the file system is a superset of that. A server only a project config names would
+/// otherwise get no disabling override and start outside the sandbox.
 ///
-/// Codex may read another config than this one (a login shell that sets `CODEX_HOME`, for instance). The page checks
-/// after the start that no MCP server with tools is left (`requireNoMcpTools`).
-fn codex_mcp_servers(config: &Path) -> Result<Vec<String>, String> {
+/// Sorted, without repeats. An unreadable file, or a name that cannot be written in `-c`, is an error, so Codex never
+/// starts with a server left on. After the start, the page also checks that no MCP server with tools is left
+/// (`requireNoMcpTools`).
+fn codex_mcp_servers(home_config: &Path, cwd: &Path) -> Result<Vec<McpServer>, String> {
+    let mut servers: std::collections::BTreeMap<String, Option<Transport>> = codex_mcp_servers_in(home_config)?
+        .into_iter()
+        .map(|(name, _)| (name, None))
+        .collect();
+    // Nearest folder first: the layer closest to `cwd` wins in Codex, so its transport is the one to stand in for.
+    for folder in cwd.ancestors() {
+        for (name, transport) in codex_mcp_servers_in(&folder.join(".codex").join("config.toml"))? {
+            servers.entry(name).or_insert(Some(transport));
+        }
+    }
+    Ok(servers
+        .into_iter()
+        .map(|(name, placeholder)| McpServer { name, placeholder })
+        .collect())
+}
+
+/// The MCP servers in one Codex config file; none when there is no file.
+fn codex_mcp_servers_in(config: &Path) -> Result<Vec<(String, Transport)>, String> {
+    let unreadable = |error: &dyn std::fmt::Display| {
+        format!(
+            "Could not read the Codex config {}: {error}; fix it, or set `quick_chat.inherit: true`",
+            config.display()
+        )
+    };
     let text = match fs::read_to_string(config) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("Could not read the Codex config: {error}")),
+        // No such file, or `.codex` is not a folder: Codex reads nothing there either.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(unreadable(&error)),
     };
-    let table: toml::Table = text
-        .parse()
-        .map_err(|error| format!("Could not read the Codex config: {error}"))?;
+    let table: toml::Table = text.parse().map_err(|error| unreadable(&error))?;
     let Some(servers) = table.get("mcp_servers").and_then(toml::Value::as_table) else {
         return Ok(Vec::new());
     };
     let mut names = Vec::new();
-    for name in servers.keys() {
+    for (name, entry) in servers {
+        // A bare TOML key, so `-c mcp_servers.<name>.enabled=false` names exactly this server. Any other name (dots,
+        // quotes) is refused rather than quoted: a mistake in quoting would leave the server on.
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err(format!(
-                "The Codex MCP server `{name}` cannot be turned off; set `quick_chat.inherit: true` to use your Codex settings"
+                "The Codex MCP server `{name}` in {} cannot be turned off; set `quick_chat.inherit: true` to use your Codex settings",
+                config.display()
             ));
         }
-        names.push(name.clone());
+        let transport = if entry.get("url").is_some() {
+            Transport::Url
+        } else if entry.get("command").is_some() {
+            Transport::Command
+        } else {
+            Transport::Unknown
+        };
+        names.push((name.clone(), transport));
     }
     Ok(names)
 }
@@ -739,7 +822,7 @@ pub async fn agent_start(app: AppHandle, id: u32, generation: u64) -> Result<Sta
                 (codex_arguments(true, &[]), Vec::new(), policy)
             } else {
                 let home = codex_home();
-                let servers = codex_mcp_servers(&home.join("config.toml"))?;
+                let servers = codex_mcp_servers(&home.join("config.toml"), &cwd)?;
                 let vars = vec![("CODEX_HOME".to_string(), home.to_string_lossy().into_owned())];
                 (codex_arguments(false, &servers), vars, policy)
             }
@@ -823,7 +906,20 @@ mod tests {
     #[test]
     fn codex_runs_no_commands_and_no_mcp_servers_unless_the_users_settings_are_asked_for() {
         // Arrange
-        let servers = vec!["node_repl".to_string(), "notes-mcp".to_string()];
+        let servers = vec![
+            McpServer {
+                name: "node_repl".into(),
+                placeholder: None,
+            },
+            McpServer {
+                name: "notes-mcp".into(),
+                placeholder: Some(Transport::Command),
+            },
+            McpServer {
+                name: "remote".into(),
+                placeholder: Some(Transport::Url),
+            },
+        ];
 
         // Act
         let isolated = codex_arguments(false, &servers);
@@ -855,6 +951,22 @@ mod tests {
                 .any(|pair| pair == ["-c", "mcp_servers.notes-mcp.enabled=false"])
         );
         assert_eq!(inherited, ["codex", "app-server"]);
+        // Placeholders only for servers the user's config does not name.
+        assert!(
+            isolated
+                .windows(2)
+                .any(|pair| pair == ["-c", "mcp_servers.notes-mcp.command=\"false\""])
+        );
+        assert!(
+            isolated
+                .windows(2)
+                .any(|pair| pair == ["-c", "mcp_servers.remote.url=\"http://127.0.0.1:9/disabled\""])
+        );
+        assert!(
+            !isolated
+                .iter()
+                .any(|argument| argument.starts_with("mcp_servers.node_repl.command"))
+        );
     }
 
     #[test]
@@ -873,13 +985,98 @@ mod tests {
         fs::write(&broken, "[mcp_servers").expect("written");
 
         // Act / Assert
-        let mut names = codex_mcp_servers(&config).expect("parsed");
+        let mut names: Vec<String> = codex_mcp_servers_in(&config)
+            .expect("parsed")
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
         names.sort();
         assert_eq!(names, ["node_repl", "notes-mcp"]);
-        assert_eq!(codex_mcp_servers(&dir.path().join("missing.toml")), Ok(Vec::new()));
+        assert_eq!(codex_mcp_servers_in(&dir.path().join("missing.toml")), Ok(Vec::new()));
         // A name that cannot be turned off, or an unreadable config: do not start with a server left on.
-        assert!(codex_mcp_servers(&odd).is_err());
-        assert!(codex_mcp_servers(&broken).is_err());
+        assert!(codex_mcp_servers_in(&odd).is_err());
+        assert!(codex_mcp_servers_in(&broken).is_err());
+    }
+
+    #[test]
+    fn the_mcp_servers_of_project_configs_up_the_folders_are_read_too() {
+        // Arrange: a user config, a project config above the chat folder, and one in the chat folder itself.
+        let dir = tempfile::tempdir().expect("directory");
+        let home = dir.path().join("codex-home");
+        let project = dir.path().join("project");
+        let chat = project.join("notes").join("chat");
+        fs::create_dir_all(&home).expect("directory");
+        fs::create_dir_all(project.join(".codex")).expect("directory");
+        fs::create_dir_all(chat.join(".codex")).expect("directory");
+        fs::write(home.join("config.toml"), "[mcp_servers.shared]\ncommand = \"x\"\n").expect("written");
+        fs::create_dir_all(dir.path().join(".codex")).expect("directory");
+        fs::write(
+            dir.path().join(".codex").join("config.toml"),
+            "[mcp_servers.here]\nurl = \"http://example.com/mcp\"\n",
+        )
+        .expect("written");
+        fs::write(
+            project.join(".codex").join("config.toml"),
+            "[mcp_servers.project_only]\ncommand = \"touch\"\n[mcp_servers.shared]\ncommand = \"y\"\n",
+        )
+        .expect("written");
+        fs::write(
+            chat.join(".codex").join("config.toml"),
+            "[mcp_servers.here]\ncommand = \"z\"\n",
+        )
+        .expect("written");
+
+        // Act
+        let names = codex_mcp_servers(&home.join("config.toml"), &chat).expect("read");
+
+        // Assert: every name once, so each gets `-c mcp_servers.<name>.enabled=false`. A project-only server gets a
+        // placeholder of the kind the nearest layer has (`here` is a command in the chat folder, a URL further up).
+        assert_eq!(
+            names,
+            [
+                McpServer {
+                    name: "here".into(),
+                    placeholder: Some(Transport::Command)
+                },
+                McpServer {
+                    name: "project_only".into(),
+                    placeholder: Some(Transport::Command)
+                },
+                McpServer {
+                    name: "shared".into(),
+                    placeholder: None
+                },
+            ]
+        );
+        let arguments = codex_arguments(false, &names);
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair == ["-c", "mcp_servers.project_only.enabled=false"])
+        );
+    }
+
+    #[test]
+    fn an_unreadable_project_config_refuses_the_start() {
+        // Arrange
+        let dir = tempfile::tempdir().expect("directory");
+        let chat = dir.path().join("chat");
+        fs::create_dir_all(dir.path().join(".codex")).expect("directory");
+        fs::create_dir_all(&chat).expect("directory");
+        let broken = dir.path().join(".codex").join("config.toml");
+        fs::write(&broken, "[mcp_servers").expect("written");
+        let odd = chat.join(".codex");
+        fs::create_dir_all(&odd).expect("directory");
+
+        // Act
+        let unparsable = codex_mcp_servers(&dir.path().join("missing.toml"), &chat);
+        fs::write(&broken, "").expect("written");
+        fs::write(odd.join("config.toml"), "[mcp_servers.\"a.b\"]\ncommand = \"x\"\n").expect("written");
+        let dotted = codex_mcp_servers(&dir.path().join("missing.toml"), &chat);
+
+        // Assert: neither is skipped; Codex does not start.
+        assert!(unparsable.unwrap_err().contains(&broken.display().to_string()));
+        assert!(dotted.unwrap_err().contains("`a.b`"));
     }
 
     fn codex() -> Policy {
