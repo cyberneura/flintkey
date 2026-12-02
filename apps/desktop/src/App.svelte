@@ -6,6 +6,7 @@
   import TypeIcon from './lib/TypeIcon.svelte';
   import { intentFor, moveSelection } from './lib/keys';
   import { latestOnly } from './lib/latest';
+  import { chatHint, isChatKey, type ChatSettings } from './lib/chat-key';
   import { afterKeyword, completion, hint, missing, type Param } from './lib/params';
   import {
     direction,
@@ -45,6 +46,8 @@
     problems: string[];
     /** Quick translation, when the settings turn it on. */
     translate: TranslateSettings | null;
+    /** Quick chat, when the settings turn it on. */
+    chat: ChatSettings | null;
   }
 
   interface View extends Refreshed {
@@ -61,6 +64,9 @@
   let translateSettings = $state<TranslateSettings | null>(null);
   /** The quick translation modifier is held down: show what Enter with it does. */
   let modifierHeld = $state(false);
+  let chatSettings = $state<ChatSettings | null>(null);
+  /** The quick chat modifier is held down: show what Enter with it does. */
+  let chatModifierHeld = $state(false);
   /** The last quick translation asked for, and the text it is for. Shown while the input still says that text. */
   let translation = $state<{ text: string; loading: boolean; result: Translation | null; error: string | null } | null>(
     null,
@@ -183,6 +189,7 @@
     configDir = opened.config_dir;
     opacity = opened.opacity;
     applyTranslateSettings(opened.translate);
+    chatSettings = opened.chat;
     if (opened.translated) {
       const { text, result, error } = opened.translated;
       query = text;
@@ -229,6 +236,15 @@
     input?.focus();
   }
 
+  /** Opens the chat window with the typed text as the first message (a new conversation each time). */
+  function startChat() {
+    const text = query;
+    if (text.trim() === '') return;
+    invoke('quick_chat', { text }).catch((error) => {
+      notices = [String(error)];
+    });
+  }
+
   /** The commands and apps were loaded again: search for the text typed so far in the new list. */
   async function refresh() {
     const refreshed = invoke<Refreshed>('refresh', { query });
@@ -236,6 +252,7 @@
     const found = await refreshed;
     configProblems = found.problems;
     applyTranslateSettings(found.translate);
+    chatSettings = found.chat;
   }
 
   function search(text: string) {
@@ -296,6 +313,15 @@
     if (translateSettings && isModifierKey(event.key, translateSettings.modifier)) {
       modifierHeld = true;
     }
+    if (chatSettings && isModifierKey(event.key, chatSettings.modifier)) {
+      chatModifierHeld = true;
+    }
+    if (chatSettings && isChatKey(event, chatSettings.modifier)) {
+      event.preventDefault();
+      // Holding the keys repeats them: one chat, and the repeats must not run the selected row either.
+      if (!event.repeat) startChat();
+      return;
+    }
     if (translateSettings && isTranslateKey(event, translateSettings.modifier)) {
       event.preventDefault();
       // Holding the keys repeats them: one translation, and the repeats must not run the selected row either.
@@ -324,6 +350,9 @@
   function onKeyup(event: KeyboardEvent) {
     if (translateSettings && isModifierKey(event.key, translateSettings.modifier)) {
       modifierHeld = false;
+    }
+    if (chatSettings && isModifierKey(event.key, chatSettings.modifier)) {
+      chatModifierHeld = false;
     }
   }
 
@@ -371,6 +400,7 @@
         query = '';
         blocked = false;
         modifierHeld = false;
+        chatModifierHeld = false;
         translation = null;
         translations += 1;
         help = null;
@@ -399,7 +429,14 @@
   });
 </script>
 
-<svelte:window onkeydown={onKeydown} onkeyup={onKeyup} onblur={() => (modifierHeld = false)} />
+<svelte:window
+  onkeydown={onKeydown}
+  onkeyup={onKeyup}
+  onblur={() => {
+    modifierHeld = false;
+    chatModifierHeld = false;
+  }}
+/>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="flex h-screen w-screen flex-col p-5 select-none" onmousedown={onBackdropMousedown}>
@@ -476,6 +513,15 @@
             {key} Quick translate ({direction(query, translateSettings.languages)})
           </p>
         {/if}
+      </div>
+    {/if}
+
+    {#if chatSettings && chatModifierHeld && query.trim() !== ''}
+      <div
+        data-annotate="chat-hint"
+        class="shrink-0 border-t border-zinc-700 px-5 py-3 text-xs text-zinc-400 select-none"
+      >
+        {chatHint(chatSettings, mac)}
       </div>
     {/if}
 

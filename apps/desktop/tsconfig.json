@@ -9,7 +9,10 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
-    "types": ["svelte", "vite/client"]
+    "types": ["svelte", "vite/client"],
+    // The chat engine imports its modules with the `.ts` extension.
+    "allowImportingTsExtensions": true,
+    "paths": { "$ai-chat/*": ["./vendor/beckwell-ai-chat/src/*"] }
   },
   "include": ["src/**/*.ts", "src/**/*.svelte", "vite.config.ts"]
 }

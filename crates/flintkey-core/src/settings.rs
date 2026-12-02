@@ -1,5 +1,6 @@
 //! `settings.yaml`: the few settings that apply to the whole app.
 
+use crate::chat::{self, Provider, QuickChat};
 use crate::diagnostic::Diagnostic;
 use crate::launch::TerminalApp;
 use crate::translate::{self, KeySource, Modifier, QuickTranslate};
@@ -23,6 +24,8 @@ pub struct Settings {
     pub terminal: Option<TerminalApp>,
     /// `None`: quick translation is off. The settings window does not edit it; saving keeps what the file has.
     pub quick_translate: Option<QuickTranslate>,
+    /// `None`: quick chat is off. The settings window does not edit it; saving keeps what the file has.
+    pub quick_chat: Option<QuickChat>,
 }
 
 /// The screen the launcher window appears on.
@@ -58,6 +61,7 @@ impl Default for Settings {
             opacity: DEFAULT_OPACITY,
             terminal: None,
             quick_translate: None,
+            quick_chat: None,
         }
     }
 }
@@ -69,6 +73,17 @@ struct RawSettings {
     window: Option<RawWindow>,
     terminal: Option<RawTerminal>,
     quick_translate: Option<Spanned<RawQuickTranslate>>,
+    quick_chat: Option<Spanned<RawQuickChat>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawQuickChat {
+    modifier: Option<Spanned<String>>,
+    provider: Option<Spanned<String>>,
+    model: Option<Spanned<String>>,
+    directory: Option<Spanned<String>>,
+    inherit: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +170,10 @@ pub fn parse_settings(source: &str) -> Result<Settings, Vec<Diagnostic>> {
     if let Some(raw) = raw.quick_translate {
         settings.quick_translate = quick_translate(raw, &mut problems);
     }
+    if let Some(raw) = raw.quick_chat {
+        let translate_modifier = settings.quick_translate.as_ref().map(|translate| translate.modifier);
+        settings.quick_chat = quick_chat(raw, translate_modifier, &mut problems);
+    }
 
     if problems.is_empty() {
         Ok(settings)
@@ -170,15 +189,7 @@ fn quick_translate(raw: Spanned<RawQuickTranslate>, problems: &mut Vec<Diagnosti
     let modifier = match section.modifier {
         None => Modifier::Alt,
         Some(name) => Modifier::from_name(&name.value).unwrap_or_else(|| {
-            let names: Vec<&str> = Modifier::ALL.iter().map(|modifier| modifier.name()).collect();
-            problems.push(problem_at(
-                &name,
-                format!(
-                    "unknown modifier `{}` (expected one of: {})",
-                    name.value,
-                    names.join(", ")
-                ),
-            ));
+            problems.push(unknown_modifier(&name));
             Modifier::Alt
         }),
     };
@@ -239,6 +250,87 @@ fn quick_translate(raw: Spanned<RawQuickTranslate>, problems: &mut Vec<Diagnosti
     })
 }
 
+fn unknown_modifier(name: &Spanned<String>) -> Diagnostic {
+    let names: Vec<&str> = Modifier::ALL.iter().map(|modifier| modifier.name()).collect();
+    problem_at(
+        name,
+        format!(
+            "unknown modifier `{}` (expected one of: {})",
+            name.value,
+            names.join(", ")
+        ),
+    )
+}
+
+/// `translate_modifier`: the modifier of quick translation, when it is on. The two must differ.
+fn quick_chat(
+    raw: Spanned<RawQuickChat>,
+    translate_modifier: Option<Modifier>,
+    problems: &mut Vec<Diagnostic>,
+) -> Option<QuickChat> {
+    let before = problems.len();
+    let (line, column) = (raw.referenced.line(), raw.referenced.column());
+    let section = raw.value;
+    let modifier = match &section.modifier {
+        None => chat::DEFAULT_MODIFIER,
+        Some(name) => Modifier::from_name(&name.value).unwrap_or_else(|| {
+            problems.push(unknown_modifier(name));
+            chat::DEFAULT_MODIFIER
+        }),
+    };
+    if problems.len() == before && translate_modifier == Some(modifier) {
+        let message = format!(
+            "`quick_chat.modifier` must differ from `quick_translate.modifier` (both are `{}`)",
+            modifier.name()
+        );
+        problems.push(match &section.modifier {
+            Some(name) => problem_at(name, message),
+            None => Diagnostic::at(line, column, message),
+        });
+    }
+    let provider = match section.provider {
+        None => Provider::Claude,
+        Some(name) => Provider::from_name(name.value.trim()).unwrap_or_else(|| {
+            let names: Vec<&str> = Provider::ALL.iter().map(|provider| provider.name()).collect();
+            problems.push(problem_at(
+                &name,
+                format!(
+                    "unknown provider `{}` (expected one of: {})",
+                    name.value,
+                    names.join(", ")
+                ),
+            ));
+            Provider::Claude
+        }),
+    };
+    let model = match section.model {
+        None => provider.default_model().to_string(),
+        Some(model) if model.value.trim().is_empty() => {
+            problems.push(problem_at(&model, "`model` must not be empty".to_string()));
+            String::new()
+        }
+        Some(model) => model.value.trim().to_string(),
+    };
+    let directory = match section.directory {
+        None => None,
+        Some(directory) if !chat::is_anchored(directory.value.trim()) => {
+            problems.push(problem_at(
+                &directory,
+                "`directory` must be an absolute path or start with `~`".to_string(),
+            ));
+            None
+        }
+        Some(directory) => Some(directory.value.trim().to_string()),
+    };
+    (problems.len() == before).then(|| QuickChat {
+        modifier,
+        provider,
+        model,
+        directory,
+        inherit: section.inherit.unwrap_or(false),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +350,7 @@ mod tests {
                     opacity: DEFAULT_OPACITY,
                     terminal: None,
                     quick_translate: None,
+                    quick_chat: None,
                 }
             );
         }
@@ -281,6 +374,7 @@ mod tests {
                 opacity: 100,
                 terminal: Some(TerminalApp::WindowsTerminal),
                 quick_translate: None,
+                quick_chat: None,
             }
         );
     }
@@ -420,5 +514,108 @@ mod tests {
         let problems = parse_settings("quick_translate:\n  modifier: alt\n").unwrap_err();
         assert_eq!(problems.len(), 1);
         assert!(problems[0].to_string().contains("needs `api_key`"));
+    }
+
+    #[test]
+    fn quick_chat_is_off_unless_written_and_takes_defaults() {
+        // Arrange
+        let source = "quick_chat: {}\n";
+
+        // Act
+        let settings = parse_settings(source).unwrap();
+
+        // Assert
+        assert_eq!(parse_settings("").unwrap().quick_chat, None);
+        assert_eq!(
+            settings.quick_chat,
+            Some(QuickChat {
+                modifier: Modifier::Meta,
+                provider: Provider::Claude,
+                model: "claude-sonnet-5-5".into(),
+                directory: None,
+                inherit: false,
+            })
+        );
+    }
+
+    #[test]
+    fn every_quick_chat_key_is_read() {
+        // Arrange
+        let source = "quick_chat:\n  modifier: ctrl\n  provider: codex\n  model: gpt-custom\n  directory: ~/notes\n  inherit: true\n";
+
+        // Act
+        let found = parse_settings(source).unwrap().quick_chat.unwrap();
+
+        // Assert
+        assert_eq!(
+            found,
+            QuickChat {
+                modifier: Modifier::Ctrl,
+                provider: Provider::Codex,
+                model: "gpt-custom".into(),
+                directory: Some("~/notes".into()),
+                inherit: true,
+            }
+        );
+    }
+
+    #[test]
+    fn the_default_model_follows_the_provider() {
+        let found = parse_settings("quick_chat:\n  provider: codex\n")
+            .unwrap()
+            .quick_chat
+            .unwrap();
+        assert_eq!(found.model, "gpt-6.2-sol");
+    }
+
+    #[test]
+    fn quick_chat_problems_are_reported_with_their_lines() {
+        // Arrange
+        let source = "quick_chat:\n  modifier: fn\n  provider: fm\n  model: ''\n  directory: notes\n";
+
+        // Act
+        let problems: Vec<String> = parse_settings(source)
+            .unwrap_err()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+
+        // Assert
+        assert_eq!(
+            problems,
+            [
+                "line 2, column 13: unknown modifier `fn` (expected one of: alt, ctrl, shift, meta)",
+                "line 3, column 13: unknown provider `fm` (expected one of: claude, codex)",
+                "line 4, column 10: `model` must not be empty",
+                "line 5, column 14: `directory` must be an absolute path or start with `~`",
+            ]
+        );
+    }
+
+    #[test]
+    fn quick_chat_and_quick_translate_need_different_modifiers() {
+        // Arrange
+        let written = "quick_translate:\n  modifier: cmd\n  api_key: env:KEY\nquick_chat:\n  modifier: meta\n";
+        let defaulted = "quick_translate:\n  modifier: meta\n  api_key: env:KEY\nquick_chat:\n  provider: claude\n";
+        let differ = "quick_translate:\n  api_key: env:KEY\nquick_chat: {}\n";
+
+        // Act
+        let written = parse_settings(written).unwrap_err();
+        let defaulted = parse_settings(defaulted).unwrap_err();
+
+        // Assert
+        assert_eq!(
+            written[0].to_string(),
+            "line 5, column 13: `quick_chat.modifier` must differ from `quick_translate.modifier` (both are `meta`)"
+        );
+        assert_eq!(defaulted.len(), 1);
+        assert_eq!(defaulted[0].line, Some(5));
+        assert!(parse_settings(differ).is_ok());
+    }
+
+    #[test]
+    fn unknown_quick_chat_keys_are_rejected() {
+        let problems = parse_settings("quick_chat:\n  folder: ~/notes\n").unwrap_err();
+        assert_eq!(problems.len(), 1);
     }
 }

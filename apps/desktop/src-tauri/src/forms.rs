@@ -104,6 +104,7 @@ impl SettingsForm {
             terminal,
             // Not in the form: the caller keeps what the file has.
             quick_translate: None,
+            quick_chat: None,
         })
     }
 }
@@ -339,6 +340,7 @@ mod tests {
             opacity: 100,
             terminal: Some(TerminalApp::Terminal),
             quick_translate: None,
+            quick_chat: None,
         };
         let mut bad = SettingsForm::from_settings(&settings);
         bad.display = "left".into();
