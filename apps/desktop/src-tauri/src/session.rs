@@ -2,6 +2,7 @@
 //! plans runs.
 
 use flintkey_core::apps::{self, InstalledApp};
+use flintkey_core::calc;
 use flintkey_core::icon::{self, ICONS_FILE, IconConfig, IconSource};
 use flintkey_core::launch::{self, Machine, Plan, Process};
 use flintkey_core::search::Searcher;
@@ -25,7 +26,7 @@ pub struct Row {
     pub title: String,
     pub keywords: Vec<String>,
     pub hotkey: Option<String>,
-    /// `url` / `app` / `script` / `terminal`。
+    /// `url` / `app` / `script` / `terminal`, or `calc` for the calculator's answer.
     pub kind: &'static str,
     /// One line describing what happens (URL, app name, command).
     pub detail: String,
@@ -429,15 +430,33 @@ impl Session {
 
     /// Returns the commands, built-in commands and apps matching `query`, best match first. An empty query lists
     /// only the commands: hundreds of apps would bury them.
+    ///
+    /// When the query is a calculation ([`calc::evaluate`]), its answer comes first.
     pub fn search(&mut self, query: &str) -> Vec<Row> {
         let commands = self.commands.len();
         let empty = query.trim().is_empty();
-        self.searcher
+        let mut rows: Vec<Row> = self
+            .searcher
             .rank(&self.entries, &self.usage, query)
             .into_iter()
             .filter(|&index| !empty || index < commands)
             .map(|index| row(&self.entries[index], &self.entry_icons[index]))
-            .collect()
+            .collect();
+        if let Some(answer) = calc::evaluate(query).filter(|_| self.answers_calculations()) {
+            // A keyword typed exactly keeps the first row, so Enter still runs that command.
+            let typed = query.trim();
+            let keyword_first = rows
+                .first()
+                .is_some_and(|first| first.keywords.iter().any(|keyword| keyword.eq_ignore_ascii_case(typed)));
+            rows.insert(usize::from(keyword_first), calc_row(&answer));
+        }
+        rows
+    }
+
+    /// Whether the calculator's row can be shown and run: not when a command file was given its id by hand (a file
+    /// name with `:` that Flintkey never writes). That command keeps the id, and the calculator steps aside.
+    pub fn answers_calculations(&self) -> bool {
+        self.entries.iter().all(|stored| stored.id != calc::ID)
     }
 
     /// How many files in `commands` were read as command files, including broken ones and those this machine does
@@ -550,6 +569,21 @@ impl Session {
         self.usage = Usage::load(&self.usage_path);
         self.usage.record(id);
         self.usage.save(&self.usage_path)
+    }
+}
+
+/// The row of the calculator's answer. Running it copies [`calc::Answer::text`].
+fn calc_row(answer: &calc::Answer) -> Row {
+    Row {
+        id: calc::ID.to_string(),
+        title: answer.text.clone(),
+        keywords: Vec::new(),
+        hotkey: None,
+        kind: "calc",
+        detail: format!("{} · Enter to copy", answer.expression),
+        icons: Vec::new(),
+        params: Vec::new(),
+        help: false,
     }
 }
 
@@ -671,6 +705,55 @@ mod tests {
             (by_id("logs").kind, by_id("logs").detail),
             ("terminal", "tail -f log".into())
         );
+    }
+
+    #[test]
+    fn a_calculation_is_answered_first_and_a_keyword_is_not_taken_over() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command(
+            "site",
+            "title: Site 2\nkeyword: s\ntype: url\nurl: https://example.com\n",
+        );
+        fixture.command(
+            "double",
+            "title: Double\nkeyword: 2*2\ntype: url\nurl: https://example.com\n",
+        );
+        let mut session = fixture.session(Os::Macos);
+        session.reload();
+
+        // Act
+        let calculated = session.search("1 + 2");
+        let typed = session.search("s");
+        let keyword = session.search("2*2");
+
+        // Assert
+        assert_eq!(calculated[0].id, calc::ID);
+        assert_eq!(calculated[0].title, "3");
+        assert_eq!(calculated[0].kind, "calc");
+        assert_eq!(calculated[0].detail, "1 + 2 · Enter to copy");
+        assert!(calculated[1..].iter().all(|row| row.id != calc::ID));
+        assert_eq!(ids(&typed), vec!["site"]);
+        // A keyword typed exactly stays first; the answer comes right after it.
+        assert_eq!(ids(&keyword)[..2], ["double", calc::ID]);
+    }
+
+    // Windows does not allow `:` in a file name.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_file_with_the_calculators_id_keeps_it() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command(calc::ID, "title: Mine\ntype: url\nurl: https://example.com\n");
+        let mut session = fixture.session(Os::Macos);
+        session.reload();
+
+        // Act
+        let rows = session.search("1+1");
+
+        // Assert
+        assert!(!session.answers_calculations());
+        assert!(rows.iter().all(|row| row.kind != "calc"));
     }
 
     /// A session whose app search looks in `Applications` inside the fixture, holding these bundles.

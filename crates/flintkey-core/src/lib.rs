@@ -5,6 +5,8 @@
 
 pub mod alfred;
 pub mod apps;
+pub mod calc;
+pub mod clipboard;
 pub mod command;
 pub mod diagnostic;
 pub mod favicon;

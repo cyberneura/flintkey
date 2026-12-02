@@ -30,6 +30,11 @@
       <rect x="3" y="4.5" width="18" height="15" rx="2" />
       <path d="M7 10l3 2.5L7 15" />
       <path d="M12.5 15H17" />
+    {:else if kind === 'calc'}
+      <!-- A calculator. -->
+      <rect x="5" y="3" width="14" height="18" rx="2" />
+      <path d="M8 7h8" />
+      <path d="M8.5 12h.01M12 12h.01M15.5 12h.01M8.5 16h.01M12 16h.01M15.5 16h.01" />
     {:else}
       <!-- Code brackets, for scripts. -->
       <path d="M8.5 7L4 12l4.5 5" />

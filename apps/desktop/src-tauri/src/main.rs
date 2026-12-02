@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cli;
+mod clipboard;
 mod diag;
 mod forms;
 mod help;
@@ -18,6 +19,7 @@ mod showing;
 mod watch;
 
 use flintkey_core::Os;
+use flintkey_core::calc;
 use flintkey_core::launch::{self, Plan};
 use flintkey_core::paths;
 use flintkey_core::secrets::OnePassword;
@@ -175,6 +177,32 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, que
     // Repeated Enter presses or clicks send several requests. The window hides on the first one, so the
     // rest are for a list the user no longer sees. Accept only the first.
     if !state.showing.lock().unwrap().claim(showing) {
+        return Ok(());
+    }
+    // The calculator's row: copy the answer to the typed text. Worked out again from the query, so what is copied
+    // is what the input says now.
+    if id == calc::ID && state.session.lock().unwrap().answers_calculations() {
+        let Some(answer) = calc::evaluate(&query) else {
+            state.showing.lock().unwrap().release(showing);
+            return Err("The input is no longer a calculation".to_string());
+        };
+        // Copy first and hide after, so pasting right after the window goes away pastes the answer. On another
+        // thread: this command runs on the main thread.
+        std::thread::spawn(move || match clipboard::copy(&answer.text) {
+            Ok(()) => {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    // Not if the window was closed and opened again meanwhile.
+                    if handle.state::<AppState>().showing.lock().unwrap().id() == showing {
+                        hide_launcher(&handle);
+                    }
+                });
+            }
+            Err(error) => {
+                app.state::<AppState>().showing.lock().unwrap().release(showing);
+                notify(&app, format!("Could not copy {}: {error}", answer.text));
+            }
+        });
         return Ok(());
     }
     let plan = match plan_command(&state, &id, &query) {
