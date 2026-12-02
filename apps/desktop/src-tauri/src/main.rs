@@ -33,7 +33,7 @@ use showing::Showing;
 use showing::{KeyCheck, WatchStep, key_check, watch_step};
 use std::process::ExitCode;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{
@@ -82,6 +82,9 @@ struct AppState {
     /// A quick translation that finished while the window was hidden (by 1Password's prompt taking the focus).
     /// Handed to the page once, when the window appears for it.
     translated: Mutex<Option<Translated>>,
+    /// Numbers quick translation requests. Only the latest may bring the window back, and the user hiding the window
+    /// (Esc, running a row, copying) moves the number on, so none does after that.
+    translations: AtomicU64,
 }
 
 /// A quick translation and the text it is for.
@@ -236,6 +239,7 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, que
     if !state.showing.lock().unwrap().claim(showing) {
         return Ok(());
     }
+    forget_translation(&state);
     // The calculator's row: copy the answer to the typed text. Worked out again from the query, so what is copied
     // is what the input says now.
     if id == calc::ID && state.session.lock().unwrap().answers_calculations() {
@@ -285,6 +289,7 @@ fn copy_and_hide(app: AppHandle, text: String, showing: u64) {
 /// it runs on a thread of its own.
 #[tauri::command]
 async fn translate(app: AppHandle, text: String) -> Result<flintkey_core::translate::Translation, String> {
+    let request = app.state::<AppState>().translations.fetch_add(1, Ordering::SeqCst) + 1;
     tauri::async_runtime::spawn_blocking(move || {
         let settings = app
             .state::<AppState>()
@@ -309,11 +314,13 @@ async fn translate(app: AppHandle, text: String) -> Result<flintkey_core::transl
             };
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || {
+                let state = handle.state::<AppState>();
+                let latest = state.translations.load(Ordering::SeqCst) == request;
                 let hidden = handle
                     .get_webview_window(LAUNCHER)
                     .is_some_and(|window| !window.is_visible().unwrap_or(true));
-                if hidden {
-                    *handle.state::<AppState>().translated.lock().unwrap() = Some(translated);
+                if latest && hidden {
+                    *state.translated.lock().unwrap() = Some(translated);
                     show_launcher_on_main(&handle, Focus::Take);
                 }
             });
@@ -336,6 +343,7 @@ async fn speak(text: String, language: String) -> Result<(), String> {
 #[tauri::command]
 fn copy_text(app: AppHandle, state: State<'_, AppState>, text: String, showing: u64) {
     if state.showing.lock().unwrap().claim(showing) {
+        forget_translation(&state);
         copy_and_hide(app, text, showing);
     }
 }
@@ -423,8 +431,14 @@ fn fire(app: &AppHandle, shortcut: Shortcut) {
 }
 
 #[tauri::command]
-fn hide(app: AppHandle) {
+fn hide(app: AppHandle, state: State<'_, AppState>) {
+    forget_translation(&state);
     hide_launcher(&app);
+}
+
+/// The user closed the window on purpose: a quick translation still on its way must not bring it back.
+fn forget_translation(state: &AppState) {
+    state.translations.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Reloads commands and re-registers the launcher and command hotkeys before returning. Call from the main thread
@@ -895,6 +909,7 @@ fn main() -> ExitCode {
         #[cfg(target_os = "macos")]
         panel: AtomicBool::new(false),
         translated: Mutex::new(None),
+        translations: AtomicU64::new(0),
     };
 
     tauri::Builder::default()
