@@ -307,6 +307,9 @@ the whole configuration: reread what you wrote against the rules above, and tell
   really runs the command and can ask to unlock 1Password. `check` is the way to verify.
 - **Do not put the same hotkey on two commands** expecting the second to replace the first: the first id keeps it,
   and the other is reported as a problem.
+- **An input that is a calculation (`1+2`, `sqrt(2)`, `5!`) is answered by the built-in calculator** in the first
+  row, above the commands it matches. Only a command whose keyword is exactly the input stays above it. Do not name a
+  command file `calc:result`: that turns the calculator off.
 - On macOS, installed apps, System Settings and its panes, the screen saver, locking, restarting and logging out are
   already in the launcher without any file. Add a command for an app only to give it a keyword, a hotkey or
   arguments.

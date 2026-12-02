@@ -13,6 +13,7 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | Command parameters and help (`github flintkey`) | Implemented |
 | App search with icons (macOS) | Implemented |
 | Built-in system commands (macOS) | Implemented |
+| Calculator in the launcher (`1+2*3`, `sqrt(2)`) | Implemented |
 | Migration from Alfred (`import-alfred` in the CLI) | Implemented |
 | Checking the configuration from the command line (`flintkey-desktop check`) | Implemented |
 | Skill for AI coding agents that edit the configuration (`skills/flintkey`) | Implemented |
@@ -160,7 +161,7 @@ A white background is never shown, not even for a moment.
 | Typing | Filter |
 | ↓ / Tab / Ctrl+N | Next candidate (after the last comes the first) |
 | ↑ / Shift+Tab / Ctrl+P | Previous candidate |
-| Enter | Run and hide the window. If the command needs a value that is not typed yet, fill in its keyword instead (see [Parameters](#parameters)) |
+| Enter | Run and hide the window. If the command needs a value that is not typed yet, fill in its keyword instead (see [Parameters](#parameters)). On the calculator's row, copy the result (see [Calculator](#calculator)) |
 | Esc | Hide the window |
 
 - Keys during IME composition (including the Enter that commits) are not treated as launcher controls.
@@ -701,6 +702,36 @@ Settings icon, as do command files whose `url` uses that scheme.
 
 Their ids start with `system:`. A command file that opens System Settings (or any app) without arguments hides
 the duplicate app search entry, as other commands do. Windows and Linux have none yet.
+
+## Calculator
+
+When the input is a calculation, its answer is the first row (`crates/flintkey-core/src/calc.rs`); the matching
+commands follow as usual. The exception is a command whose keyword is exactly the input: it keeps the first row, and
+the answer comes second. Enter (or a click) on the answer copies it to the clipboard, then hides the window. The copy
+uses the OS's own program (`pbcopy` on macOS, `clip` on Windows; `wl-copy` or `xclip` on Linux), so no permission is
+needed; if it fails, the window stays open with the error. The answer is worked out again from the input when it is
+run, and a click on an answer the list has not updated yet does nothing.
+
+The row's id is `calc:result`; it is not counted in `usage.json`. A command file given that name by hand keeps the
+id, and the calculator is turned off.
+
+- Operators: `+ - * / %` (`%` is the remainder), `^` or `**` (power, right-associative; `-2^2` is `-4`), `!`
+  (factorial, whole numbers up to 170), parentheses, and a sign before any operand (`3 * -2`, `2^-1`).
+- Numbers: `12`, `.5`, `1.5e3`. No thousands separators.
+- Constants: `pi` (or `π`), `tau`, `e`.
+- Functions of one argument, angles in radians: `sqrt cbrt abs exp ln log` (base 10) `log10 log2 sin cos tan asin
+  acos atan sinh cosh tanh floor ceil round trunc`. Names ignore case.
+- Full-width characters typed with a Japanese input method (`１＋２`) and `×`, `÷`, `−` are read as ASCII.
+- The result is rounded to 12 significant digits (`0.1+0.2` is `0.3`), written plainly from 1e-6 to 1e16 and with an
+  exponent outside (`1.15292150461e18`). Results that are not finite numbers (`1/0`, `sqrt(-1)`) show no row.
+
+So that typing a keyword is never taken over, an input is only answered when it is clearly a calculation: it must
+use an operator, a function or `!`. `42`, `-5`, `(5)` and `pi` alone are not answered, nor is anything that does not
+parse whole (`c++`, `2fa`, `g foo`). Starting the input with `=` answers anything that parses (`=pi`). Inputs longer
+than 256 bytes, or nested more than 64 deep (parentheses, function arguments, signs and exponents each count), are
+not read.
+
+Currency conversion (`100 usd in jpy`) is not implemented: it needs exchange rates from the network.
 
 ## App search
 

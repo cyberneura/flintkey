@@ -9,6 +9,7 @@ Settings can be edited in the settings window (tray menu → Settings…, or ⌘
 Changes to the files (an editor, `git pull`) take effect immediately.
 On macOS, installed apps can be searched and opened too, with their icons, without writing a command for each.
 System Settings (and panes such as Bluetooth, Network, VPN, Keyboard and Privacy & Security), the screen saver, locking the screen, restarting, logging out and Launchpad are built in as well.
+A calculation typed in the launcher (`2^10`, `sqrt(2)*3`, `sin(pi/4)`) is answered in the first row; Enter copies the result.
 Rows show the command's own icon, the site's favicon or app's icon, the tag's icon, or a default icon for the type.
 There is no plugin support yet.
 

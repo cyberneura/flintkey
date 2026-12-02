@@ -23,6 +23,9 @@
     help: boolean;
   }
 
+  /** The id of the calculator's row (`calc::ID` in the core). */
+  const CALC_ID = 'calc:result';
+
   interface Help {
     text: string | null;
     output: string | null;
@@ -171,6 +174,15 @@
   async function run(row: Row | undefined) {
     if (!row) {
       return;
+    }
+    // The app copies the answer to the text typed now. A click can come before the list caught up with the typing:
+    // copy only if the answer shown is still the answer.
+    if (row.id === CALC_ID) {
+      const shown = row.title;
+      await results.settled();
+      if (rows.find((found) => found.id === CALC_ID)?.title !== shown) {
+        return;
+      }
     }
     // A required value is missing: put the keyword in the input, ready for it, instead of running.
     const completed = completion(row.keywords, row.params, query);
