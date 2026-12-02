@@ -14,6 +14,7 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | App search with icons (macOS) | Implemented |
 | Built-in system commands (macOS) | Implemented |
 | Calculator in the launcher (`1+2*3`, `sqrt(2)`) | Implemented |
+| Quick translation (`quick_translate`, modifier + Enter) | Implemented (not checked on a real machine) |
 | Migration from Alfred (`import-alfred` in the CLI) | Implemented |
 | Checking the configuration from the command line (`flintkey-desktop check`) | Implemented |
 | Skill for AI coding agents that edit the configuration (`skills/flintkey`) | Implemented |
@@ -161,7 +162,8 @@ A white background is never shown, not even for a moment.
 | Typing | Filter |
 | ↓ / Tab / Ctrl+N | Next candidate (after the last comes the first) |
 | ↑ / Shift+Tab / Ctrl+P | Previous candidate |
-| Enter | Run and hide the window. If the command needs a value that is not typed yet, fill in its keyword instead (see [Parameters](#parameters)). On the calculator's row, copy the result (see [Calculator](#calculator)) |
+| Enter | Run and hide the window. If the command needs a value that is not typed yet, fill in its keyword instead (see [Parameters](#parameters)). On the calculator's row, copy the result (see [Calculator](#calculator)). While a quick translation is shown, copy it |
+| The `quick_translate` modifier + Enter | Translate the input (see [Quick translation](#quick-translation)) |
 | Esc | Hide the window |
 
 - Keys during IME composition (including the Enter that commits) are not treated as launcher controls.
@@ -505,6 +507,10 @@ window:
   display: cursor
 terminal:
   app: terminal
+quick_translate:
+  modifier: alt
+  languages: [ja, en]
+  api_key: op://Private/Anthropic/credential
 ```
 
 | Key | Default | Description |
@@ -513,6 +519,13 @@ terminal:
 | `window.display` | `cursor` | `cursor` / `primary` |
 | `window.opacity` | `95` | Opacity of the launcher background in percent, `30` to `100` |
 | `terminal.app` | OS default | `terminal` (Terminal.app on macOS) / `astragal` (macOS) / `windows-terminal` |
+| `quick_translate` | absent (off) | Turns on [quick translation](#quick-translation) |
+| `quick_translate.modifier` | `alt` | Held with Enter: `alt` (Option), `ctrl`, `shift`, `meta` (Command / Windows key); `option`, `cmd` also accepted |
+| `quick_translate.languages` | `[ja, en]` | Two different languages (`[ja, Japanese]` is the same one twice), as codes (`ja`, `en`, `zh`, `ko`, `fr`, `de`, `es`, … shown by name) or names |
+| `quick_translate.model` | `claude-haiku-5-5` | The Anthropic model |
+| `quick_translate.api_key` | required | Where the Anthropic API key comes from: a 1Password reference (`op://…`) or `env:NAME`. The key itself is refused (the folder is meant to be shared with Git) and is never repeated in an error |
+
+The settings window does not edit `quick_translate`; saving from it keeps what the file has.
 
 If the file is missing or empty, the defaults are used.
 
@@ -732,6 +745,35 @@ than 256 bytes, or nested more than 64 deep (parentheses, function arguments, si
 not read.
 
 Currency conversion (`100 usd in jpy`) is not implemented: it needs exchange rates from the network.
+
+## Quick translation
+
+With `quick_translate` in `settings.yaml`, the launcher translates what is typed between the two languages
+(`crates/flintkey-core/src/translate.rs`, `apps/desktop/src-tauri/src/translating.rs`, `apps/desktop/src/lib/translate.ts`).
+
+- While the modifier is held and something is typed, a line below the input says what the modifier + Enter does:
+  `⌥↵ Quick translate (Japanese → English)`. The direction there is a guess from the letters used (kana and kanji,
+  Hangul, Latin…); `Japanese ⇄ English` when it cannot tell.
+- The modifier + Enter sends the text to the Anthropic Messages API. The model detects the language: text in the
+  first language is translated into the second, anything else into the first. Structured output
+  (`output_config.format` with a JSON schema; forced tool use is refused by some models) makes the answer the
+  detected and target languages, the translation, and the IPA of the English side when either side is English.
+- The answer is shown below the input, with the pronunciation. Enter copies the translation (as the calculator
+  does) and hides the window; Speak reads it aloud (`say` with a voice for the language on macOS; System.Speech on
+  Windows, with an installed voice of the language's culture when there is one; no button on Linux); the modifier + Enter again translates again (a held-down repeat is ignored, and does not reach Enter either). Typing
+  hides the answer; it comes back if the text is the same again. When the settings change while the window is open,
+  a shown answer goes away.
+- The request is made with curl. The URL, headers (with the API key) and body go through curl's standard input
+  (`--config -`), so the key is not in the process list or on disk; with `env:NAME`, that variable is also removed
+  from curl's environment. A 1Password reference is resolved for each translation, like a command's secrets, and
+  the key is not kept. 1Password's prompt takes the focus, which hides the launcher; when the answer arrives and the
+  launcher is hidden, it comes back with the text and the answer (the request is kept in the app, not the page). Only the latest request does this, and not after the user closed
+  the window (Esc, the launcher hotkey, running a row, copying): every hide except one caused by losing the focus
+  cancels it.
+- Text over 2000 characters is not sent; the answer may use up to 8192 tokens (an answer cut off there is reported
+  as too long); curl gives up after 30 seconds.
+- Copying sets `LC_CTYPE=UTF-8` for `pbcopy` (an app started from the Dock may have no locale), and gives `clip`
+  UTF-16 with a byte order mark, so non-ASCII text is copied intact.
 
 ## App search
 

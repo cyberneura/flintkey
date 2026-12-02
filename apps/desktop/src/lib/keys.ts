@@ -12,6 +12,11 @@ export interface KeyInput {
 /** The keyCode an IME gives keys during composition. */
 const IME_PROCESSING = 229;
 
+/** Whether the key belongs to IME composition (see [`intentFor`]). */
+export function isImeKey(input: { isComposing: boolean; keyCode: number }): boolean {
+  return input.isComposing || input.keyCode === IME_PROCESSING;
+}
+
 /**
  * What a key pressed in the input means. Keys the launcher does not handle are `null` (left to the input).
  *
@@ -19,7 +24,7 @@ const IME_PROCESSING = 229;
  * `isComposing: false`, so keyCode is checked too (otherwise committing Japanese text would run a command).
  */
 export function intentFor(input: KeyInput): Intent | null {
-  if (input.isComposing || input.keyCode === IME_PROCESSING) {
+  if (isImeKey(input)) {
     return null;
   }
   switch (input.key) {

@@ -181,6 +181,17 @@ fn settings_fields(settings: &Settings) -> Fields {
             Node::Table(vec![("app", Node::Text(app.name().to_string()))]),
         ));
     }
+    if let Some(translate) = &settings.quick_translate {
+        out.push((
+            "quick_translate",
+            Node::Table(vec![
+                ("modifier", Node::Text(translate.modifier.name().to_string())),
+                ("languages", Node::List(translate.languages.to_vec())),
+                ("model", Node::Text(translate.model.clone())),
+                ("api_key", Node::Text(translate.api_key.clone())),
+            ]),
+        ));
+    }
     out
 }
 
