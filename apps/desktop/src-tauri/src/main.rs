@@ -3,6 +3,7 @@
 // Do not open a console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod cli;
 mod clipboard;
 mod diag;
@@ -43,12 +44,17 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const LAUNCHER: &str = "launcher";
 const SETTINGS: &str = "settings";
+const CHAT: &str = agent::CHAT;
 /// Same as the window size in `tauri.conf.json` (logical size).
 const WINDOW_SIZE: (f64, f64) = (720.0, 480.0);
 
 const EVENT_SHOWN: &str = "launcher-shown";
 const EVENT_HIDDEN: &str = "launcher-hidden";
 const EVENT_SETTINGS_SHOWN: &str = "settings-shown";
+/// Sent to the chat window when a quick chat begins: it fetches the text with `chat_session`.
+const EVENT_CHAT_OPENED: &str = "chat-opened";
+/// Sent to the chat window when it was closed: its agent has been stopped.
+const EVENT_CHAT_CLOSED: &str = "chat-closed";
 /// Sent to every window after the configuration files changed on disk and were loaded again.
 const EVENT_CONFIG_CHANGED: &str = "config-changed";
 /// Sent to the launcher once the commands and apps read after it was shown are loaded, so it can search again.
@@ -85,6 +91,11 @@ struct AppState {
     /// Numbers quick translation requests. Only the latest may bring the window back, and the user hiding the window
     /// (Esc, running a row, copying) moves the number on, so none does after that.
     translations: AtomicU64,
+    /// The text of a quick chat that has begun, until the chat window takes it.
+    chat_text: Mutex<Option<String>>,
+    /// The user's home folder and Flintkey's state folder: where the chat's folder is resolved.
+    home: std::path::PathBuf,
+    state_dir: std::path::PathBuf,
 }
 
 /// A quick translation and the text it is for.
@@ -126,6 +137,24 @@ struct View {
     translate: Option<TranslateView>,
     /// A quick translation that finished while the window was hidden: show its text and answer.
     translated: Option<Translated>,
+    /// Quick chat, when `settings.yaml` turns it on.
+    chat: Option<ChatView>,
+}
+
+/// What the launcher needs to offer quick chat.
+#[derive(Serialize)]
+struct ChatView {
+    /// `alt` / `ctrl` / `shift` / `meta`: held with Enter to start a chat.
+    modifier: flintkey_core::translate::Modifier,
+    /// The name of the CLI, for the hint (`Claude Code`).
+    provider: &'static str,
+}
+
+fn chat_view(session: &Session) -> Option<ChatView> {
+    session.settings().quick_chat.as_ref().map(|chat| ChatView {
+        modifier: chat.modifier,
+        provider: chat.provider.label(),
+    })
 }
 
 /// What the page needs to offer quick translation.
@@ -167,6 +196,8 @@ struct Refreshed {
     problems: Vec<String>,
     /// Quick translation, when `settings.yaml` turns it on.
     translate: Option<TranslateView>,
+    /// Quick chat, when `settings.yaml` turns it on.
+    chat: Option<ChatView>,
 }
 
 // The launcher's commands run off the main thread (`async`): the main thread delivers key presses to the window,
@@ -179,6 +210,7 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
         rows,
         problems,
         translate,
+        chat,
     } = refreshed(&state, &query);
     let (config_dir, opacity) = {
         let session = state.session.lock().unwrap();
@@ -193,6 +225,7 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
         showing: state.showing.lock().unwrap().id(),
         translate,
         translated: state.translated.lock().unwrap().take(),
+        chat,
     }
 }
 
@@ -209,6 +242,7 @@ fn refreshed(state: &AppState, query: &str) -> Refreshed {
         rows: session.search(query),
         problems,
         translate: translate_view(&session),
+        chat: chat_view(&session),
     }
 }
 
@@ -345,6 +379,103 @@ fn copy_text(app: AppHandle, state: State<'_, AppState>, text: String, showing: 
         forget_translation(&state);
         copy_and_hide(app, text, showing);
     }
+}
+
+/// Starts a quick chat with the launcher's text: stops the agent of any earlier chat, hides the launcher and shows the
+/// chat window, which takes the text with [`chat_session`].
+#[tauri::command]
+fn quick_chat(app: AppHandle, state: State<'_, AppState>, text: String) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    if state.session.lock().unwrap().settings().quick_chat.is_none() {
+        return Err("Quick chat is not set up in settings.yaml".to_string());
+    }
+    app.state::<agent::Agents>().reset();
+    *state.chat_text.lock().unwrap() = Some(text);
+    hide_launcher(&app);
+    let Some(window) = app.get_webview_window(CHAT) else {
+        return Err("The chat window is missing".to_string());
+    };
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    let _ = window.emit(EVENT_CHAT_OPENED, ());
+    Ok(())
+}
+
+/// What the chat window needs for a conversation.
+#[derive(Serialize)]
+struct ChatSession {
+    /// The text of a quick chat that has just begun, handed over once. `None` when there is none waiting.
+    text: Option<String>,
+    provider: flintkey_core::chat::Provider,
+    model: String,
+    inherit: bool,
+    /// The folder the agent runs in, for showing (`~` expanded).
+    directory: String,
+}
+
+/// The chat settings and the text of the quick chat that has just begun (taken: asked again, it is `None`).
+#[tauri::command(async)]
+fn chat_session(state: State<'_, AppState>) -> Result<ChatSession, String> {
+    let chat = state
+        .session
+        .lock()
+        .unwrap()
+        .settings()
+        .quick_chat
+        .clone()
+        .ok_or_else(|| "Quick chat is not set up in settings.yaml".to_string())?;
+    let directory = flintkey_core::chat::working_directory(chat.directory.as_deref(), &state.home, &state.state_dir);
+    Ok(ChatSession {
+        text: state.chat_text.lock().unwrap().take(),
+        provider: chat.provider,
+        model: chat.model,
+        inherit: chat.inherit,
+        directory: directory.display().to_string(),
+    })
+}
+
+/// Opens a link from the chat in the browser. Only web links.
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only web links can be opened".to_string());
+    }
+    open::that_detached(&url).map_err(|error| error.to_string())
+}
+
+/// The chat window was closed: stop its agent and hide it.
+fn close_chat(app: &AppHandle) {
+    app.state::<agent::Agents>().reset();
+    if let Some(window) = app.get_webview_window(CHAT) {
+        let _ = window.hide();
+        let _ = window.emit(EVENT_CHAT_CLOSED, ());
+    }
+    sync_activation_policy(app);
+}
+
+/// On macOS the app stays out of the Dock and the app switcher, except while the settings window or the chat window is
+/// open: then it behaves like a regular app, so the window can be found again with ⌘Tab and gets keyboard input.
+fn sync_activation_policy(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let open = [SETTINGS, CHAT].iter().any(|label| {
+            app.get_webview_window(label)
+                .is_some_and(|window| window.is_visible().unwrap_or(false))
+        });
+        let policy = if open {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
+        let _ = app.set_activation_policy(policy);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
 }
 
 /// `typed` is the launcher's input: the values after the command's keyword are its parameters.
@@ -844,8 +975,7 @@ fn hide_settings(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(SETTINGS) {
         let _ = window.hide();
     }
-    #[cfg(target_os = "macos")]
-    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    sync_activation_policy(app);
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
@@ -905,7 +1035,12 @@ fn main() -> ExitCode {
     let state_dir = paths::state_dir().expect("the user has a home directory");
     diag::init(&state_dir);
     let state = AppState {
-        session: Mutex::new(Session::new(config_dir.clone(), &state_dir, home, Os::current())),
+        session: Mutex::new(Session::new(
+            config_dir.clone(),
+            &state_dir,
+            home.clone(),
+            Os::current(),
+        )),
         hotkeys: Mutex::new(Registry::default()),
         notices: Mutex::new(Vec::new()),
         showing: Mutex::new(Showing::default()),
@@ -915,6 +1050,9 @@ fn main() -> ExitCode {
         panel: AtomicBool::new(false),
         translated: Mutex::new(None),
         translations: AtomicU64::new(0),
+        chat_text: Mutex::new(None),
+        home,
+        state_dir,
     };
 
     tauri::Builder::default()
@@ -938,6 +1076,7 @@ fn main() -> ExitCode {
         )
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .manage(state)
+        .manage(agent::Agents::default())
         .invoke_handler(tauri::generate_handler![
             focus_log,
             focus_log_enabled,
@@ -951,6 +1090,13 @@ fn main() -> ExitCode {
             translate,
             speak,
             copy_text,
+            quick_chat,
+            chat_session,
+            open_link,
+            agent::agent_reset,
+            agent::agent_start,
+            agent::agent_write,
+            agent::agent_stop,
             settings_ui::settings_page,
             settings_ui::command_warnings,
             settings_ui::settings_save,
@@ -1014,6 +1160,11 @@ fn main() -> ExitCode {
                 api.prevent_close();
                 hide_settings(window.app_handle());
             }
+            // Kept for the next quick chat (its page stays loaded); the agent stops.
+            WindowEvent::CloseRequested { api, .. } if window.label() == CHAT => {
+                api.prevent_close();
+                close_chat(window.app_handle());
+            }
             // Everything below is about the launcher.
             _ if window.label() != LAUNCHER => {}
             WindowEvent::Focused(true) => {
@@ -1036,7 +1187,13 @@ fn main() -> ExitCode {
             }
             _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("the application starts");
+        .build(tauri::generate_context!())
+        .expect("the application starts")
+        .run(|app, event| {
+            // A chat's agent must not outlive the app.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<agent::Agents>().stop_all_and_wait();
+            }
+        });
     ExitCode::SUCCESS
 }

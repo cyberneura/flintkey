@@ -1,8 +1,11 @@
 /** Quick translation in the launcher: the key that starts it, and the direction shown before it is asked for. */
 
-import { isImeKey } from './keys';
+import { isModifierEnter, type Modifier } from './modifier';
 
-export type Modifier = 'alt' | 'ctrl' | 'shift' | 'meta';
+export { isModifierKey, modifierLabel, type KeyState, type Modifier } from './modifier';
+
+/** Enter with the quick translation modifier (see [`isModifierEnter`]). */
+export const isTranslateKey = isModifierEnter;
 
 export interface Language {
   /** As written in `settings.yaml`: a code such as `ja`, or a name. */
@@ -25,47 +28,6 @@ export interface Translation {
   target_language: string;
   translation: string;
   pronunciation: string | null;
-}
-
-export interface KeyState {
-  key: string;
-  keyCode: number;
-  isComposing: boolean;
-  altKey: boolean;
-  ctrlKey: boolean;
-  shiftKey: boolean;
-  metaKey: boolean;
-}
-
-/** `KeyboardEvent.key` of each modifier. */
-const KEY_NAMES: Record<Modifier, string> = { alt: 'Alt', ctrl: 'Control', shift: 'Shift', meta: 'Meta' };
-
-function held(input: KeyState, modifier: Modifier): boolean {
-  return { alt: input.altKey, ctrl: input.ctrlKey, shift: input.shiftKey, meta: input.metaKey }[modifier];
-}
-
-/** Whether the key is the modifier itself (to show the hint while it is held). */
-export function isModifierKey(key: string, modifier: Modifier): boolean {
-  return key === KEY_NAMES[modifier];
-}
-
-/**
- * Whether the key press is Enter with the modifier (and no other modifier), outside IME composition. WebKit sends
- * the Enter that commits composition with `isComposing: false`, so keyCode is checked too. Also true for a
- * held-down repeat: the caller consumes it without translating again, so it never reaches the plain Enter.
- */
-export function isTranslateKey(input: KeyState, modifier: Modifier): boolean {
-  if (input.key !== 'Enter' || isImeKey(input)) {
-    return false;
-  }
-  const others = (['alt', 'ctrl', 'shift', 'meta'] as Modifier[]).filter((other) => other !== modifier);
-  return held(input, modifier) && others.every((other) => !held(input, other));
-}
-
-/** How the modifier is written in the hint. */
-export function modifierLabel(modifier: Modifier, mac: boolean): string {
-  if (mac) return { alt: '⌥', ctrl: '⌃', shift: '⇧', meta: '⌘' }[modifier];
-  return { alt: 'Alt+', ctrl: 'Ctrl+', shift: 'Shift+', meta: 'Win+' }[modifier];
 }
 
 const SCRIPTS: [RegExp, string[]][] = [

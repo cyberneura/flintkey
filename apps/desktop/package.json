@@ -1,6 +1,6 @@
 {
   "name": "flintkey-desktop",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -15,7 +15,9 @@
     "local-deploy": "./scripts/local-deploy.sh"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.12.5"
+    "@tauri-apps/api": "^2.12.5",
+    "dompurify": "3.4.16",
+    "marked": "18.0.14"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.1",

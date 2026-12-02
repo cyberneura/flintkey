@@ -123,8 +123,9 @@ pub fn settings_save(
             "settings.yaml has problems; fix it with Edit as YAML first".into(),
         ]);
     };
-    // The form has no quick translation settings: keep the file's.
+    // The form has no quick translation or quick chat settings: keep the file's.
     settings.quick_translate = on_disk.quick_translate;
+    settings.quick_chat = on_disk.quick_chat;
     {
         let session = state.session.lock().unwrap();
         session.store().save_settings(&settings).map_err(problems)?;

@@ -681,6 +681,7 @@ mod tests {
             opacity: 100,
             terminal: Some(crate::launch::TerminalApp::Terminal),
             quick_translate: None,
+            quick_chat: None,
         };
 
         // Act
@@ -718,6 +719,36 @@ mod tests {
         assert_eq!((created, edited), (Saved::Created, Saved::Edited));
         let source = store.read_settings_source().unwrap();
         assert!(source.contains("quick_translate:\n  modifier: alt\n"), "{source}");
+        assert_eq!(store.load_settings().unwrap(), Ok(settings));
+    }
+
+    #[test]
+    fn quick_chat_is_written_and_kept_when_other_keys_change() {
+        // Arrange
+        let (_dir, store) = store();
+        let mut settings = Settings {
+            quick_chat: Some(crate::chat::QuickChat {
+                modifier: crate::translate::Modifier::Meta,
+                provider: crate::chat::Provider::Codex,
+                model: "gpt-6.2-sol".into(),
+                directory: Some("~/notes".into()),
+                inherit: false,
+            }),
+            ..Settings::default()
+        };
+
+        // Act
+        let created = store.save_settings(&settings).unwrap();
+        settings.opacity = 80;
+        let edited = store.save_settings(&settings).unwrap();
+
+        // Assert
+        assert_eq!((created, edited), (Saved::Created, Saved::Edited));
+        let source = store.read_settings_source().unwrap();
+        assert!(
+            source.contains("quick_chat:\n  modifier: meta\n  provider: codex\n  model: gpt-6.2-sol\n  directory: ~/notes\n  inherit: false\n"),
+            "{source}"
+        );
         assert_eq!(store.load_settings().unwrap(), Ok(settings));
     }
 

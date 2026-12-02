@@ -28,6 +28,13 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
     a missing value in `src/lib/params.ts` (the same splitting rule as the core's `params.rs`).
   - `src/settings/` and `settings.html`: The settings window's page. Hotkey strings are read and written in
     `src/lib/hotkey.ts`.
+  - Quick chat (`quick_chat` in `settings.yaml`): `src-tauri/src/agent.rs` starts Claude Code / Codex through the
+    login shell and relays their JSON lines to the chat window (`src/chat/` and `chat.html`); the conversation state is
+    `src/lib/chat/chat.svelte.ts`. Reading each CLI's protocol is the shared chat engine
+    `vendor/beckwell-ai-chat` (https://github.com/cyberneura/beckwell-ai-chat), a git submodule imported as
+    `$ai-chat/<name>.ts`. After cloning run `git submodule update --init`; without it the page does not build.
+    To change the engine, change it in its repository and push, then move the submodule here. The isolation of
+    the agent (sandbox, permission mode, `inherit`) is described in "Quick chat" in `docs/design.md`; do not loosen it.
 - `skills/flintkey/SKILL.md`: The skill for AI coding agents that edit the configuration files. Distributed with
   `npx skills add cyberneura/flintkey`.
 

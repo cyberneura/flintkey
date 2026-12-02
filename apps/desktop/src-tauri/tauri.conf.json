@@ -42,6 +42,19 @@
         "visible": false,
         "center": true,
         "backgroundColor": "#18181b"
+      },
+      {
+        "label": "chat",
+        "title": "Flintkey Chat",
+        "url": "chat.html",
+        "theme": "Dark",
+        "width": 720,
+        "height": 760,
+        "minWidth": 480,
+        "minHeight": 360,
+        "visible": false,
+        "center": true,
+        "backgroundColor": "#18181b"
       }
     ],
     "security": {

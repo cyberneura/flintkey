@@ -192,6 +192,18 @@ fn settings_fields(settings: &Settings) -> Fields {
             ]),
         ));
     }
+    if let Some(chat) = &settings.quick_chat {
+        let mut fields: Fields = vec![
+            ("modifier", Node::Text(chat.modifier.name().to_string())),
+            ("provider", Node::Text(chat.provider.name().to_string())),
+            ("model", Node::Text(chat.model.clone())),
+        ];
+        if let Some(directory) = &chat.directory {
+            fields.push(("directory", Node::Text(directory.clone())));
+        }
+        fields.push(("inherit", Node::Flag(chat.inherit)));
+        out.push(("quick_chat", Node::Table(fields)));
+    }
     out
 }
 

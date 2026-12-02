@@ -15,6 +15,7 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | Built-in system commands (macOS) | Implemented |
 | Calculator in the launcher (`1+2*3`, `sqrt(2)`) | Implemented |
 | Quick translation (`quick_translate`, modifier + Enter) | Implemented (not checked on a real machine) |
+| Quick chat (`quick_chat`, modifier + Enter opens a chat with Claude Code or Codex) | Implemented (not checked on a real machine) |
 | Migration from Alfred (`import-alfred` in the CLI) | Implemented |
 | Checking the configuration from the command line (`flintkey-desktop check`) | Implemented |
 | Skill for AI coding agents that edit the configuration (`skills/flintkey`) | Implemented |
@@ -46,7 +47,8 @@ Not yet confirmed on real hardware:
 flintkey/
 ├── crates/flintkey-core/   Core that does not depend on a rendering engine. Everything can be tested without a window
 ├── apps/desktop/           Desktop app (Tauri 2 + Svelte 5 + Tailwind 4). A thin layer that calls the core
-│   ├── src/                The launcher window's page
+│   ├── src/                The pages of the launcher, settings and chat windows
+│   ├── vendor/beckwell-ai-chat/  The chat engine (git submodule)
 │   └── src-tauri/          Background process, tray, hotkey, window placement
 ├── docs/design.md
 ├── skills/flintkey/        Skill for AI coding agents that edit the configuration files
@@ -164,6 +166,7 @@ A white background is never shown, not even for a moment.
 | ↑ / Shift+Tab / Ctrl+P | Previous candidate |
 | Enter | Run and hide the window. If the command needs a value that is not typed yet, fill in its keyword instead (see [Parameters](#parameters)). On the calculator's row, copy the result (see [Calculator](#calculator)). While a quick translation is shown, copy it |
 | The `quick_translate` modifier + Enter | Translate the input (see [Quick translation](#quick-translation)) |
+| The `quick_chat` modifier + Enter | Start a chat with the input as the first message (see [Quick chat](#quick-chat)) |
 | Esc | Hide the window |
 
 - Keys during IME composition (including the Enter that commits) are not treated as launcher controls.
@@ -511,6 +514,10 @@ quick_translate:
   modifier: alt
   languages: [ja, en]
   api_key: op://Private/Anthropic/credential
+quick_chat:
+  modifier: meta
+  provider: claude
+  directory: ~/notes
 ```
 
 | Key | Default | Description |
@@ -525,7 +532,14 @@ quick_translate:
 | `quick_translate.model` | `claude-haiku-5-5` | The Anthropic model |
 | `quick_translate.api_key` | required | Where the Anthropic API key comes from: a 1Password reference (`op://…`) or `env:NAME`. The key itself is refused (the folder is meant to be shared with Git) and is never repeated in an error |
 
-The settings window does not edit `quick_translate`; saving from it keeps what the file has.
+| `quick_chat` | absent (off) | Turns on [quick chat](#quick-chat). `quick_chat: {}` turns it on with the defaults |
+| `quick_chat.modifier` | `meta` | Held with Enter: the same names as `quick_translate.modifier`. Must differ from `quick_translate.modifier` when both are on |
+| `quick_chat.provider` | `claude` | `claude` (Claude Code) / `codex` (Codex) |
+| `quick_chat.model` | `claude-sonnet-5-5` (claude) / `gpt-6.2-sol` (codex) | The model, as the CLI names it; not empty |
+| `quick_chat.directory` | `chat` in the state folder | The folder the agent runs in: an absolute path or one starting with `~`. Must exist (the default folder is made on first use) |
+| `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks (see [Quick chat](#quick-chat)) |
+
+The settings window does not edit `quick_translate` or `quick_chat`; saving from it keeps what the file has.
 
 If the file is missing or empty, the defaults are used.
 
@@ -774,6 +788,67 @@ With `quick_translate` in `settings.yaml`, the launcher translates what is typed
   as too long); curl gives up after 30 seconds.
 - Copying sets `LC_CTYPE=UTF-8` for `pbcopy` (an app started from the Dock may have no locale), and gives `clip`
   UTF-16 with a byte order mark, so non-ASCII text is copied intact.
+
+## Quick chat
+
+With `quick_chat` in `settings.yaml`, the modifier + Enter in the launcher opens a chat with an AI coding agent's
+CLI, Claude Code (`claude`) or Codex (`codex app-server`), with what is typed as the first message
+(`crates/flintkey-core/src/chat.rs`, `apps/desktop/src-tauri/src/agent.rs`, `apps/desktop/src/lib/chat/`,
+`apps/desktop/src/chat/`). It is a port of Kayoiji's text pad chat, and uses the same chat engine,
+[beckwell-ai-chat](https://github.com/cyberneura/beckwell-ai-chat), as a git submodule
+(`apps/desktop/vendor/beckwell-ai-chat`).
+
+- While the modifier is held and something is typed, a line below the input says `⌘↵ Quick chat (Claude Code)`.
+  The modifier + Enter hides the launcher and shows the chat window (a second window, `chat.html`, created hidden
+  with a dark background at startup). A held-down repeat is ignored and does not reach Enter. On Windows, `meta` is
+  the Windows key, which the system may take; pick another modifier there. On Windows only `provider: codex` starts:
+  Claude Code's sandbox, which the chat requires, is not available there, so `claude` is refused with a message.
+- Each quick chat starts a new conversation: the agent of an earlier one is stopped. The text is kept in the app
+  until the window takes it (`chat_session`), and sent once the CLI accepts messages.
+- The window shows the conversation (Markdown, tool calls, permission requests, `AskUserQuestion` questions), the
+  CLI, the model and the folder. ⌘Enter (Ctrl+Enter elsewhere) sends; Stop interrupts the answer; New chat starts
+  again with the same settings. Closing the window (Close, ⌘W / Ctrl+W) stops the agent; the window is hidden, not
+  destroyed. Links open in the browser (web links only). Quitting the app stops the agent too (SIGTERM, then a kill
+  after 2 seconds). On macOS and Linux the agent leads a process group of its own, and the signals go to the whole
+  group, so the tools and MCP servers it started end with it; once the agent has ended, whatever is left in the group
+  is killed. On Windows only the agent itself is stopped.
+- The CLI is started through the user's login shell (`$SHELL -lc`, falling back to zsh / sh for shells that do not
+  run sh scripts), so it is found on the PATH a terminal has; an app started from the Dock lacks it. Whatever the
+  shell's startup files print is kept out of the JSON stream. On Windows the CLI is started directly and must be an
+  `.exe` on the app's PATH (npm's `.cmd` shims are not found).
+- What contains the agent:
+  - Claude Code runs with its sandbox on (`failIfUnavailable`: it refuses to start without one; no retry outside
+    it; sandboxed commands are not approved automatically), in its `default` permission mode even when the user's own
+    default is `auto` (`--permission-mode default`, `--permission-prompt-tool stdio`). In that mode it reads files and
+    runs some read-only commands without asking; editing files and other commands ask in the window first. Its shell
+    commands run inside the OS sandbox.
+  - Codex runs in its `read-only` sandbox with approval `never`: with `on-request`, a command approved in the window
+    would run outside the sandbox.
+  - With `inherit: false` (the default), neither loads the user's own CLI settings, since some of what they hold runs
+    outside the sandbox (MCP tools, hooks, Claude Code's `sandbox.excludedCommands`, Codex's approval rules in
+    `~/.codex/rules`). Claude Code gets `--setting-sources ""` and `--strict-mcp-config`. Codex's app-server always
+    reads its config and rules, so the features that run commands, hooks, plugins, app connectors, browser and
+    computer use and sub-agents are turned off (`--disable …`), `notify` is cleared (`-c notify=[]`), and each MCP
+    server in `~/.codex/config.toml` is turned off by name; after the start the page asks Codex for its MCP servers
+    and does not begin while one with tools is left. As a result, isolated Codex can only answer: it cannot run
+    commands or read files. Codex is started as `env CODEX_HOME=<folder> codex …` after the login shell's startup
+    files, with the folder whose `config.toml` the app read, so a `CODEX_HOME` set by the shell cannot bring in MCP
+    servers the app did not turn off.
+  - The page is not trusted with any of this. `agent_start` takes the CLI, the model, the folder and `inherit` from
+    `settings.yaml` as it is then, not from the page, and reports what it started so the page reads the output with
+    the right protocol. Every line the page writes goes through `checked_line` (`agent.rs`): it must be a JSON object;
+    for Codex only the methods the engine sends are passed (`initialize`, `initialized`, `mcpServerStatus/list`,
+    `thread/start`, `thread/resume`, `thread/list`, `turn/start`, `turn/interrupt`, and responses), `thread/start` and
+    `thread/resume` get `sandbox: read-only`, `approvalPolicy: never` and the model from the settings with
+    `sandboxPolicy`, `cwd` and `config` removed, and `turn/start` loses any sandbox, approval or folder override; for
+    Claude Code only user messages, responses (without `updatedPermissions`) and the `initialize` / `interrupt`
+    control requests are passed.
+  - `inherit: true` lets the CLI use the user's settings, skills, MCP servers and hooks; they run outside the
+    sandbox with the user's own permissions.
+- Unlike Kayoiji, writes to the folder are not forbidden: the folder is the user's chosen working folder (Kayoiji's
+  holds the text pad's backups). Claude Code still asks in the window before editing a file, and Codex stays read-only.
+- Output from a process that was replaced (New chat, another quick chat) is dropped: processes are numbered, and the
+  app refuses a start or a stop sent before the last reset.
 
 ## App search
 
