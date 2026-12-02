@@ -7,6 +7,14 @@
   import { intentFor, moveSelection } from './lib/keys';
   import { latestOnly } from './lib/latest';
   import { afterKeyword, completion, hint, missing, type Param } from './lib/params';
+  import {
+    direction,
+    isModifierKey,
+    isTranslateKey,
+    modifierLabel,
+    type TranslateSettings,
+    type Translation,
+  } from './lib/translate';
 
   interface Row {
     id: string;
@@ -35,6 +43,8 @@
   interface Refreshed {
     rows: Row[];
     problems: string[];
+    /** Quick translation, when the settings turn it on. */
+    translate: TranslateSettings | null;
   }
 
   interface View extends Refreshed {
@@ -46,6 +56,18 @@
   }
 
   let query = $state('');
+  let translateSettings = $state<TranslateSettings | null>(null);
+  /** The quick translation modifier is held down: show what Enter with it does. */
+  let modifierHeld = $state(false);
+  /** The last quick translation asked for, and the text it is for. Shown while the input still says that text. */
+  let translation = $state<{ text: string; loading: boolean; result: Translation | null; error: string | null } | null>(
+    null,
+  );
+  const shownTranslation = $derived(translation && translation.text === query ? translation : null);
+  const mac = navigator.userAgent.includes('Mac');
+  let speaking = $state(false);
+  /** Numbers each translation request, so only the answer to the latest one is shown. */
+  let translations = 0;
   let rows = $state<Row[]>([]);
   let selected = $state(0);
   /** Failures from while the window was hidden, then the problems in the configuration. */
@@ -158,13 +180,53 @@
     configProblems = opened.problems;
     configDir = opened.config_dir;
     opacity = opened.opacity;
+    applyTranslateSettings(opened.translate);
+  }
+
+  /** The settings were read: a translation shown under other settings (or with translation turned off) goes. */
+  function applyTranslateSettings(settings: TranslateSettings | null) {
+    if (JSON.stringify(settings) !== JSON.stringify(translateSettings)) {
+      translation = null;
+      translations += 1;
+      modifierHeld = false;
+    }
+    translateSettings = settings;
+  }
+
+  async function startTranslation() {
+    const text = query;
+    if (text.trim() === '') return;
+    const token = ++translations;
+    translation = { text, loading: true, result: null, error: null };
+    try {
+      const result = await invoke<Translation>('translate', { text });
+      if (token === translations) translation = { text, loading: false, result, error: null };
+    } catch (error) {
+      if (token === translations) translation = { text, loading: false, result: null, error: String(error) };
+    }
+  }
+
+  async function speakTranslation() {
+    const result = shownTranslation?.result;
+    if (!result || speaking) return;
+    speaking = true;
+    try {
+      await invoke('speak', { text: result.translation, language: result.target_language });
+    } catch (error) {
+      if (translation) translation = { ...translation, error: String(error) };
+    } finally {
+      speaking = false;
+    }
+    input?.focus();
   }
 
   /** The commands and apps were loaded again: search for the text typed so far in the new list. */
   async function refresh() {
     const refreshed = invoke<Refreshed>('refresh', { query });
     results.start(refreshed.then((found) => ({ rows: found.rows })));
-    configProblems = (await refreshed).problems;
+    const found = await refreshed;
+    configProblems = found.problems;
+    applyTranslateSettings(found.translate);
   }
 
   function search(text: string) {
@@ -222,12 +284,23 @@
     if (document.activeElement !== input && !event.metaKey && !event.ctrlKey) {
       input?.focus();
     }
+    if (translateSettings && isModifierKey(event.key, translateSettings.modifier)) {
+      modifierHeld = true;
+    }
+    if (translateSettings && isTranslateKey(event, translateSettings.modifier)) {
+      event.preventDefault();
+      startTranslation();
+      return;
+    }
     const intent = intentFor(event);
     if (!intent) {
       return;
     }
     event.preventDefault();
-    if (intent === 'run') {
+    if (intent === 'run' && shownTranslation?.result) {
+      // A translation is shown for the text typed: Enter copies it.
+      invoke('copy_text', { text: shownTranslation.result.translation, showing });
+    } else if (intent === 'run') {
       runSelected();
     } else if (intent === 'hide') {
       invoke('hide');
@@ -235,6 +308,12 @@
       invoke('open_settings');
     } else {
       selected = moveSelection(selected, rows.length, intent === 'next' ? 1 : -1);
+    }
+  }
+
+  function onKeyup(event: KeyboardEvent) {
+    if (translateSettings && isModifierKey(event.key, translateSettings.modifier)) {
+      modifierHeld = false;
     }
   }
 
@@ -281,6 +360,9 @@
         showing = 0;
         query = '';
         blocked = false;
+        modifierHeld = false;
+        translation = null;
+        translations += 1;
         help = null;
         helpAsked.clear();
         selected = 0;
@@ -307,7 +389,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} onkeyup={onKeyup} onblur={() => (modifierHeld = false)} />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="flex h-screen w-screen flex-col p-5 select-none" onmousedown={onBackdropMousedown}>
@@ -345,6 +427,47 @@
         </div>
       {/if}
     </div>
+
+    {#if translateSettings && (shownTranslation || (modifierHeld && query.trim() !== ''))}
+      {@const key = `${modifierLabel(translateSettings.modifier, mac)}↵`}
+      <div
+        data-annotate="translation"
+        class="max-h-64 shrink-0 overflow-y-auto border-t border-zinc-700 px-5 py-3 text-sm text-zinc-200 select-text"
+      >
+        {#if shownTranslation?.result}
+          {@const result = shownTranslation.result}
+          <p class="text-xs text-zinc-500">{result.source_language} → {result.target_language}</p>
+          <p class="mt-1 text-lg whitespace-pre-wrap text-zinc-100">{result.translation}</p>
+          {#if result.pronunciation}
+            <p class="mt-1 font-mono text-zinc-400">/{result.pronunciation}/</p>
+          {/if}
+          <div class="mt-2 flex items-center gap-3 text-xs text-zinc-500 select-none">
+            <span>↵ Copy</span>
+            {#if translateSettings.speak}
+              <button
+                type="button"
+                class="rounded bg-zinc-700 px-2 py-0.5 text-zinc-200 hover:bg-zinc-600 disabled:opacity-50"
+                disabled={speaking}
+                onclick={speakTranslation}
+              >
+                {speaking ? 'Speaking…' : 'Speak'}
+              </button>
+            {/if}
+            <span>{key} Translate again</span>
+          </div>
+        {:else if shownTranslation?.loading}
+          <p class="text-zinc-500">Translating…</p>
+        {/if}
+        {#if shownTranslation?.error}
+          <p class="text-amber-300">{shownTranslation.error}</p>
+        {/if}
+        {#if !shownTranslation?.result && !shownTranslation?.loading}
+          <p class="text-xs text-zinc-400 select-none">
+            {key} Quick translate ({direction(query, translateSettings.languages)})
+          </p>
+        {/if}
+      </div>
+    {/if}
 
     {#if (help && current?.id === help.id) || (blocked && current)}
       <div

@@ -16,6 +16,7 @@ mod placement;
 mod session;
 mod settings_ui;
 mod showing;
+mod translating;
 mod watch;
 
 use flintkey_core::Os;
@@ -107,6 +108,40 @@ struct View {
     opacity: u8,
     /// The number of the current showing. The page attaches it to run requests.
     showing: u64,
+    /// Quick translation, when `settings.yaml` turns it on.
+    translate: Option<TranslateView>,
+}
+
+/// What the page needs to offer quick translation.
+#[derive(Serialize)]
+struct TranslateView {
+    /// `alt` / `ctrl` / `shift` / `meta`: held with Enter to translate.
+    modifier: flintkey_core::translate::Modifier,
+    /// The two languages: the code (or name) as written, and the name to show.
+    languages: [TranslateLanguage; 2],
+    /// Whether this OS can read a translation aloud.
+    speak: bool,
+}
+
+fn translate_view(session: &Session) -> Option<TranslateView> {
+    session
+        .settings()
+        .quick_translate
+        .as_ref()
+        .map(|settings| TranslateView {
+            modifier: settings.modifier,
+            languages: settings.languages.clone().map(|code| TranslateLanguage {
+                name: flintkey_core::translate::language_name(&code).to_string(),
+                code,
+            }),
+            speak: Os::current() != Os::Linux,
+        })
+}
+
+#[derive(Serialize)]
+struct TranslateLanguage {
+    code: String,
+    name: String,
 }
 
 /// The list and the problems in the configuration, as they are now. Sent again after a reload.
@@ -114,6 +149,8 @@ struct View {
 struct Refreshed {
     rows: Vec<Row>,
     problems: Vec<String>,
+    /// Quick translation, when `settings.yaml` turns it on.
+    translate: Option<TranslateView>,
 }
 
 // The launcher's commands run off the main thread (`async`): the main thread delivers key presses to the window,
@@ -122,7 +159,11 @@ struct Refreshed {
 #[tauri::command(async)]
 fn open_session(state: State<'_, AppState>, query: String) -> View {
     let notices = std::mem::take(&mut *state.notices.lock().unwrap());
-    let Refreshed { rows, problems } = refreshed(&state, &query);
+    let Refreshed {
+        rows,
+        problems,
+        translate,
+    } = refreshed(&state, &query);
     let (config_dir, opacity) = {
         let session = state.session.lock().unwrap();
         (session.config_dir().display().to_string(), session.settings().opacity)
@@ -134,6 +175,7 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
         config_dir,
         opacity,
         showing: state.showing.lock().unwrap().id(),
+        translate,
     }
 }
 
@@ -149,6 +191,7 @@ fn refreshed(state: &AppState, query: &str) -> Refreshed {
     Refreshed {
         rows: session.search(query),
         problems,
+        translate: translate_view(&session),
     }
 }
 
@@ -186,23 +229,7 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, que
             state.showing.lock().unwrap().release(showing);
             return Err("The input is no longer a calculation".to_string());
         };
-        // Copy first and hide after, so pasting right after the window goes away pastes the answer. On another
-        // thread: this command runs on the main thread.
-        std::thread::spawn(move || match clipboard::copy(&answer.text) {
-            Ok(()) => {
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    // Not if the window was closed and opened again meanwhile.
-                    if handle.state::<AppState>().showing.lock().unwrap().id() == showing {
-                        hide_launcher(&handle);
-                    }
-                });
-            }
-            Err(error) => {
-                app.state::<AppState>().showing.lock().unwrap().release(showing);
-                notify(&app, format!("Could not copy {}: {error}", answer.text));
-            }
-        });
+        copy_and_hide(app, answer.text, showing);
         return Ok(());
     }
     let plan = match plan_command(&state, &id, &query) {
@@ -217,6 +244,63 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, que
 
     std::thread::spawn(move || execute_and_record(&app, &id, &plan));
     Ok(())
+}
+
+/// Copies `text` to the clipboard, then hides the window. Copying first means that pasting right after the window
+/// goes away pastes `text`. The copy runs on another thread: the caller may be on the main thread. If it fails, the
+/// window stays open with the error and showing `showing` may run something else.
+fn copy_and_hide(app: AppHandle, text: String, showing: u64) {
+    std::thread::spawn(move || match clipboard::copy(&text) {
+        Ok(()) => {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                // Not if the window was closed and opened again meanwhile.
+                if handle.state::<AppState>().showing.lock().unwrap().id() == showing {
+                    hide_launcher(&handle);
+                }
+            });
+        }
+        Err(error) => {
+            app.state::<AppState>().showing.lock().unwrap().release(showing);
+            notify(&app, format!("Could not copy to the clipboard: {error}"));
+        }
+    });
+}
+
+/// Translates the launcher's text (quick translation). May ask 1Password for the API key and waits for the API, so
+/// it runs on a thread of its own.
+#[tauri::command]
+async fn translate(app: AppHandle, text: String) -> Result<flintkey_core::translate::Translation, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = app
+            .state::<AppState>()
+            .session
+            .lock()
+            .unwrap()
+            .settings()
+            .quick_translate
+            .clone()
+            .ok_or_else(|| "Quick translation is not set up in settings.yaml".to_string())?;
+        translating::translate(&settings, &text)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Reads a translation aloud.
+#[tauri::command]
+async fn speak(text: String, language: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || translating::speak(&text, &language))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// Copies a translation and hides the window, once per showing like a run.
+#[tauri::command]
+fn copy_text(app: AppHandle, state: State<'_, AppState>, text: String, showing: u64) {
+    if state.showing.lock().unwrap().claim(showing) {
+        copy_and_hide(app, text, showing);
+    }
 }
 
 /// `typed` is the launcher's input: the values after the command's keyword are its parameters.
@@ -806,6 +890,9 @@ fn main() -> ExitCode {
             run,
             help,
             hide,
+            translate,
+            speak,
+            copy_text,
             settings_ui::settings_page,
             settings_ui::command_warnings,
             settings_ui::settings_save,

@@ -2,6 +2,7 @@
 
 use crate::diagnostic::Diagnostic;
 use crate::launch::TerminalApp;
+use crate::translate::{self, KeySource, Modifier, QuickTranslate};
 use serde::Deserialize;
 use serde_saphyr::Spanned;
 
@@ -20,6 +21,8 @@ pub struct Settings {
     pub opacity: u8,
     /// `None` uses the OS default terminal.
     pub terminal: Option<TerminalApp>,
+    /// `None`: quick translation is off. The settings window does not edit it; saving keeps what the file has.
+    pub quick_translate: Option<QuickTranslate>,
 }
 
 /// The screen the launcher window appears on.
@@ -54,6 +57,7 @@ impl Default for Settings {
             display: Display::default(),
             opacity: DEFAULT_OPACITY,
             terminal: None,
+            quick_translate: None,
         }
     }
 }
@@ -64,6 +68,16 @@ struct RawSettings {
     hotkey: Option<Spanned<String>>,
     window: Option<RawWindow>,
     terminal: Option<RawTerminal>,
+    quick_translate: Option<Spanned<RawQuickTranslate>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawQuickTranslate {
+    modifier: Option<Spanned<String>>,
+    languages: Option<Spanned<Vec<String>>>,
+    model: Option<Spanned<String>>,
+    api_key: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -138,11 +152,91 @@ pub fn parse_settings(source: &str) -> Result<Settings, Vec<Diagnostic>> {
         }
     }
 
+    if let Some(raw) = raw.quick_translate {
+        settings.quick_translate = quick_translate(raw, &mut problems);
+    }
+
     if problems.is_empty() {
         Ok(settings)
     } else {
         Err(problems)
     }
+}
+
+fn quick_translate(raw: Spanned<RawQuickTranslate>, problems: &mut Vec<Diagnostic>) -> Option<QuickTranslate> {
+    let before = problems.len();
+    let (line, column) = (raw.referenced.line(), raw.referenced.column());
+    let section = raw.value;
+    let modifier = match section.modifier {
+        None => Modifier::Alt,
+        Some(name) => Modifier::from_name(&name.value).unwrap_or_else(|| {
+            let names: Vec<&str> = Modifier::ALL.iter().map(|modifier| modifier.name()).collect();
+            problems.push(problem_at(
+                &name,
+                format!(
+                    "unknown modifier `{}` (expected one of: {})",
+                    name.value,
+                    names.join(", ")
+                ),
+            ));
+            Modifier::Alt
+        }),
+    };
+    let languages = match section.languages {
+        None => Some(["ja".to_string(), "en".to_string()]),
+        Some(list) => {
+            let trimmed: Vec<String> = list.value.iter().map(|language| language.trim().to_string()).collect();
+            match <[String; 2]>::try_from(trimmed) {
+                Ok(pair)
+                    if pair.iter().all(|language| !language.is_empty())
+                        && !translate::language_name(&pair[0])
+                            .eq_ignore_ascii_case(translate::language_name(&pair[1])) =>
+                {
+                    Some(pair)
+                }
+                _ => {
+                    problems.push(problem_at(
+                        &list,
+                        "`languages` must be two different languages".to_string(),
+                    ));
+                    None
+                }
+            }
+        }
+    };
+    let model = match section.model {
+        None => translate::DEFAULT_MODEL.to_string(),
+        Some(model) if model.value.trim().is_empty() => {
+            problems.push(problem_at(&model, "`model` must not be empty".to_string()));
+            String::new()
+        }
+        Some(model) => model.value.trim().to_string(),
+    };
+    let api_key = match section.api_key {
+        None => {
+            problems.push(Diagnostic::at(
+                line,
+                column,
+                "`quick_translate` needs `api_key`: a 1Password reference (`op://…`) or `env:NAME`".to_string(),
+            ));
+            String::new()
+        }
+        Some(key) if KeySource::parse(&key.value).is_none() => {
+            // Do not repeat the value: it may be the key itself.
+            problems.push(problem_at(
+                &key,
+                "`api_key` must be a 1Password reference (`op://…`) or `env:NAME`, not the key itself".to_string(),
+            ));
+            String::new()
+        }
+        Some(key) => key.value,
+    };
+    (problems.len() == before).then(|| QuickTranslate {
+        modifier,
+        languages: languages.expect("checked above"),
+        model,
+        api_key,
+    })
 }
 
 #[cfg(test)]
@@ -162,7 +256,8 @@ mod tests {
                     hotkey: "alt+space".into(),
                     display: Display::Cursor,
                     opacity: DEFAULT_OPACITY,
-                    terminal: None
+                    terminal: None,
+                    quick_translate: None,
                 }
             );
         }
@@ -184,7 +279,8 @@ mod tests {
                 hotkey: "ctrl+shift+k".into(),
                 display: Display::Primary,
                 opacity: 100,
-                terminal: Some(TerminalApp::WindowsTerminal)
+                terminal: Some(TerminalApp::WindowsTerminal),
+                quick_translate: None,
             }
         );
     }
@@ -259,5 +355,70 @@ mod tests {
         // Assert
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].line, Some(1));
+    }
+
+    #[test]
+    fn quick_translate_is_off_unless_written_and_takes_defaults() {
+        // Arrange
+        let source = "quick_translate:\n  api_key: op://Private/Example/credential\n";
+
+        // Act
+        let settings = parse_settings(source).unwrap();
+
+        // Assert
+        assert_eq!(parse_settings("").unwrap().quick_translate, None);
+        assert_eq!(
+            settings.quick_translate,
+            Some(QuickTranslate {
+                modifier: Modifier::Alt,
+                languages: ["ja".into(), "en".into()],
+                model: translate::DEFAULT_MODEL.into(),
+                api_key: "op://Private/Example/credential".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn every_quick_translate_key_is_read() {
+        // Arrange
+        let source = "quick_translate:\n  modifier: cmd\n  languages: [en, fr]\n  model: claude-sonnet-5-5\n  api_key: env:ANTHROPIC_API_KEY\n";
+
+        // Act
+        let found = parse_settings(source).unwrap().quick_translate.unwrap();
+
+        // Assert
+        assert_eq!(found.modifier, Modifier::Meta);
+        assert_eq!(found.languages, ["en".to_string(), "fr".to_string()]);
+        assert_eq!(found.model, "claude-sonnet-5-5");
+        assert_eq!(found.api_key, "env:ANTHROPIC_API_KEY");
+    }
+
+    #[test]
+    fn quick_translate_problems_are_reported_without_the_key() {
+        // Arrange
+        let source =
+            "quick_translate:\n  modifier: fn\n  languages: [ja, Japanese]\n  model: ''\n  api_key: sk-secret-value\n";
+
+        // Act
+        let problems: Vec<String> = parse_settings(source)
+            .unwrap_err()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+
+        // Assert
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        assert!(problems[0].contains("unknown modifier `fn`"));
+        assert!(problems[1].contains("two different languages"));
+        assert!(problems[2].contains("`model` must not be empty"));
+        assert!(problems[3].contains("not the key itself"));
+        assert!(problems.iter().all(|problem| !problem.contains("sk-secret-value")));
+    }
+
+    #[test]
+    fn quick_translate_without_a_key_is_reported() {
+        let problems = parse_settings("quick_translate:\n  modifier: alt\n").unwrap_err();
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].to_string().contains("needs `api_key`"));
     }
 }

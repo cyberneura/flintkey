@@ -680,6 +680,7 @@ mod tests {
             display: Display::Primary,
             opacity: 100,
             terminal: Some(crate::launch::TerminalApp::Terminal),
+            quick_translate: None,
         };
 
         // Act
@@ -691,6 +692,32 @@ mod tests {
             store.read_settings_source().unwrap(),
             "hotkey: cmd+space\nwindow:\n  display: primary\n  opacity: 100\nterminal:\n  app: terminal\n"
         );
+        assert_eq!(store.load_settings().unwrap(), Ok(settings));
+    }
+
+    #[test]
+    fn quick_translate_is_written_and_kept_when_other_keys_change() {
+        // Arrange
+        let (_dir, store) = store();
+        let mut settings = Settings {
+            quick_translate: Some(crate::translate::QuickTranslate {
+                modifier: crate::translate::Modifier::Alt,
+                languages: ["ja".into(), "en".into()],
+                model: crate::translate::DEFAULT_MODEL.into(),
+                api_key: "op://Private/Example/credential".into(),
+            }),
+            ..Settings::default()
+        };
+
+        // Act
+        let created = store.save_settings(&settings).unwrap();
+        settings.opacity = 80;
+        let edited = store.save_settings(&settings).unwrap();
+
+        // Assert
+        assert_eq!((created, edited), (Saved::Created, Saved::Edited));
+        let source = store.read_settings_source().unwrap();
+        assert!(source.contains("quick_translate:\n  modifier: alt\n"), "{source}");
         assert_eq!(store.load_settings().unwrap(), Ok(settings));
     }
 

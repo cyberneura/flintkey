@@ -114,15 +114,17 @@ pub fn settings_save(
     form: SettingsForm,
     base: String,
 ) -> Result<SettingsPage, Problems> {
-    let settings = form.to_settings().map_err(|problem| vec![problem])?;
+    let mut settings = form.to_settings().map_err(|problem| vec![problem])?;
     check_launcher_hotkey(&settings)?;
     let current = read_if_exists(&settings_path(&state))?;
     refuse_changed(Some(current.as_deref().unwrap_or("")), Some(&base), "settings.yaml")?;
-    if settings::parse_settings(current.as_deref().unwrap_or("")).is_err() {
+    let Ok(on_disk) = settings::parse_settings(current.as_deref().unwrap_or("")) else {
         return Err(vec![
             "settings.yaml has problems; fix it with Edit as YAML first".into(),
         ]);
-    }
+    };
+    // The form has no quick translation settings: keep the file's.
+    settings.quick_translate = on_disk.quick_translate;
     {
         let session = state.session.lock().unwrap();
         session.store().save_settings(&settings).map_err(problems)?;

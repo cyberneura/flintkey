@@ -183,8 +183,14 @@ terminal:
 | `window.display` | `cursor` | `cursor` (the screen with the mouse pointer) or `primary` |
 | `window.opacity` | `95` | Opacity of the launcher background in percent, `30` to `100` |
 | `terminal.app` | the OS's own | What `type: terminal` opens: `terminal` or `astragal` (macOS), `windows-terminal` (Windows) |
+| `quick_translate.modifier` | `alt` | Held with Enter in the launcher to translate: `alt`, `ctrl`, `shift`, `meta` (`option`, `cmd` also read) |
+| `quick_translate.languages` | `[ja, en]` | Exactly two different languages, codes (`ja`, `en`, `fr`, …) or names |
+| `quick_translate.model` | `claude-haiku-5-5` | Anthropic model; not empty |
+| `quick_translate.api_key` | none: required | `op://…` (1Password reference) or `env:NAME`. A literal key is an error |
 
-Every key is optional. An unknown key is an error. While `settings.yaml` is invalid the running app keeps the last
+Every key is optional; `quick_translate` (quick translation with Claude, off when absent) needs `api_key` when it is
+written. Never write an API key into the file: ask the user for their 1Password reference. An unknown key is an
+error. While `settings.yaml` is invalid the running app keeps the last
 settings it could read.
 
 ## Icons
