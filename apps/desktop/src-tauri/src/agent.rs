@@ -751,7 +751,15 @@ impl Agents {
                 };
                 match process.child.try_wait() {
                     Ok(Some(status)) => {
-                        processes.map.remove(&id);
+                        let process = processes.map.remove(&id).expect("found above");
+                        // The agent ended by itself. A tool or MCP server it started may still run without holding
+                        // standard output; once out of the list, nothing else would find its group. The group id is the
+                        // agent's id (`process_group(0)`), and it cannot have been reused while a member is left; with
+                        // none left the signal fails harmlessly.
+                        #[cfg(unix)]
+                        signal_group(&process.child, libc::SIGKILL);
+                        #[cfg(not(unix))]
+                        drop(process);
                         break status.code();
                     }
                     Ok(None) if Instant::now() < deadline => {}
@@ -1477,19 +1485,33 @@ mod tests {
 
         #[test]
         fn the_exit_is_reported_while_a_grandchild_keeps_stderr_open() {
-            // Arrange: ends with a failure, leaving a grandchild holding standard error (not standard output).
+            // Arrange: ends with a failure, leaving a grandchild holding standard error (not standard output). The
+            // grandchild's id comes on standard error.
             let agents = Agents::default();
             let (sink, events) = collector();
-            let command = shell("(sleep 5 >/dev/null) & exit 3");
+            let command = shell("sleep 30 >/dev/null & echo $! >&2; exit 3");
 
             // Act
             let started = Instant::now();
             agents.launch(1, 0, command, Policy::Claude, sink).expect("launched");
             let seen = wait_for(&events, exited);
 
-            // Assert: the exit arrives without waiting for the grandchild.
-            assert_eq!(seen, [Event::Exit { id: 1, code: Some(3) }]);
+            // Assert: the exit arrives without waiting for the grandchild…
+            assert_eq!(seen.last(), Some(&Event::Exit { id: 1, code: Some(3) }));
             assert!(started.elapsed() < Duration::from_secs(4));
+            let seen = wait_for(&events, |event| matches!(event, Event::Stderr { .. }));
+            let Some(Event::Stderr { line, .. }) = seen.iter().find(|event| matches!(event, Event::Stderr { .. }))
+            else {
+                panic!("unexpected events: {seen:?}");
+            };
+            let grandchild: libc::pid_t = line.trim().parse().expect("a process id");
+            // …and the grandchild does not outlive the agent, though nothing stopped the agent.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // SAFETY: only checks whether a process exists.
+            while unsafe { libc::kill(grandchild, 0) } == 0 {
+                assert!(Instant::now() < deadline, "the grandchild outlived the agent");
+                thread::sleep(Duration::from_millis(50));
+            }
             agents.stop_all_and_wait();
         }
 
