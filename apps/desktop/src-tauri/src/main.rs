@@ -450,6 +450,9 @@ fn open_link(url: String) -> Result<(), String> {
 
 /// The chat window was closed: stop its agent and hide it.
 fn close_chat(app: &AppHandle) {
+    // A quick chat the page has not picked up yet (it was still loading, so it missed `chat-closed`) must not start
+    // when the page asks for it afterwards.
+    app.state::<AppState>().chat_text.lock().unwrap().take();
     app.state::<agent::Agents>().reset();
     if let Some(window) = app.get_webview_window(CHAT) {
         let _ = window.hide();
