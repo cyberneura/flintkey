@@ -24,9 +24,12 @@ pub fn translate(settings: &QuickTranslate, text: &str) -> Result<Translation, S
         Some(KeySource::Env(name)) => Some(name),
         _ => None,
     };
+    let mut command = Command::new("curl");
+    if let Some(name) = &hidden {
+        command.env_remove(name);
+    }
     let output = run_with_input(
-        "curl",
-        hidden.as_deref(),
+        command,
         &[
             // Must come first: a `.curlrc` must not add options.
             "-q",
@@ -70,29 +73,47 @@ pub fn speak(text: &str, language: &str) -> Result<(), String> {
         Os::Macos => {
             // A voice that is not installed makes `say` fail; the system's voice is the fallback.
             if let Some(voice) = translate::macos_voice(language)
-                && run_with_input("say", None, &["-v", voice, "-f", "-"], text.as_bytes())
+                && run_with_input(Command::new("say"), &["-v", voice, "-f", "-"], text.as_bytes())
                     .is_ok_and(|output| output.status.success())
             {
                 return Ok(());
             }
-            checked(run_with_input("say", None, &["-f", "-"], text.as_bytes())?, "say")
+            checked(
+                run_with_input(Command::new("say"), &["-f", "-"], text.as_bytes())?,
+                "say",
+            )
         }
-        Os::Windows => checked(
-            run_with_input(
+        Os::Windows => {
+            // The language goes in through the environment, not the script, so no text is ever parsed as PowerShell.
+            // With no installed voice for it, the default voice reads it.
+            let mut command = Command::new("powershell");
+            command.env(
+                "FLINTKEY_SPEAK_CULTURE",
+                translate::windows_culture(language).unwrap_or_default(),
+            );
+            checked(
+                run_with_input(
+                    command,
+                    &[
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "$OutputEncoding = [Console]::InputEncoding = [Text.Encoding]::UTF8; \
+                         Add-Type -AssemblyName System.Speech; \
+                         $speaker = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+                         $culture = $env:FLINTKEY_SPEAK_CULTURE; \
+                         if ($culture) { \
+                           $voice = $speaker.GetInstalledVoices() | Where-Object { \
+                             $_.Enabled -and $_.VoiceInfo.Culture.Name.StartsWith($culture + '-') } | Select-Object -First 1; \
+                           if ($voice) { $speaker.SelectVoice($voice.VoiceInfo.Name) } \
+                         }; \
+                         $speaker.Speak([Console]::In.ReadToEnd())",
+                    ],
+                    text.as_bytes(),
+                )?,
                 "powershell",
-                None,
-                &[
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "$OutputEncoding = [Console]::InputEncoding = [Text.Encoding]::UTF8; \
-                     Add-Type -AssemblyName System.Speech; \
-                     (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak([Console]::In.ReadToEnd())",
-                ],
-                text.as_bytes(),
-            )?,
-            "powershell",
-        ),
+            )
+        }
         Os::Linux => Err("Speaking is not available on this OS".to_string()),
     }
 }
@@ -105,13 +126,9 @@ fn checked(output: Output, program: &str) -> Result<(), String> {
     }
 }
 
-/// Runs `program` (without the environment variable `hidden`), writes `input` to its standard input and closes it,
-/// and waits for it to finish.
-fn run_with_input(program: &str, hidden: Option<&str>, args: &[&str], input: &[u8]) -> Result<Output, String> {
-    let mut command = Command::new(program);
-    if let Some(name) = hidden {
-        command.env_remove(name);
-    }
+/// Runs `command` with `args`, writes `input` to its standard input and closes it, and waits for it to finish.
+fn run_with_input(mut command: Command, args: &[&str], input: &[u8]) -> Result<Output, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
     command
         .args(args)
         .stdin(Stdio::piped())

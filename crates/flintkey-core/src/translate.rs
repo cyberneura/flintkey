@@ -110,23 +110,34 @@ impl KeySource {
     }
 }
 
-/// A macOS voice for a language name (as the model reports it), from those that come with the system. `None` leaves
-/// the choice to the system.
-pub fn macos_voice(language: &str) -> Option<&'static str> {
+/// Voices by language name (as the model reports it): the culture prefix a Windows voice must have, and a macOS voice
+/// that comes with the system.
+const VOICES: &[(&str, &str, &str)] = &[
+    ("english", "en", "Samantha"),
+    ("japanese", "ja", "Kyoko"),
+    ("chinese", "zh", "Tingting"),
+    ("korean", "ko", "Yuna"),
+    ("french", "fr", "Thomas"),
+    ("german", "de", "Anna"),
+    ("spanish", "es", "Monica"),
+    ("italian", "it", "Alice"),
+    ("portuguese", "pt", "Joana"),
+    ("russian", "ru", "Milena"),
+];
+
+fn voice(language: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
     let language = language.to_ascii_lowercase();
-    [
-        ("english", "Samantha"),
-        ("japanese", "Kyoko"),
-        ("chinese", "Tingting"),
-        ("korean", "Yuna"),
-        ("french", "Thomas"),
-        ("german", "Anna"),
-        ("spanish", "Monica"),
-        ("italian", "Alice"),
-    ]
-    .into_iter()
-    .find(|(name, _)| language.starts_with(name))
-    .map(|(_, voice)| voice)
+    VOICES.iter().find(|(name, _, _)| language.starts_with(name))
+}
+
+/// A macOS voice for a language name. `None` leaves the choice to the system.
+pub fn macos_voice(language: &str) -> Option<&'static str> {
+    voice(language).map(|(_, _, voice)| *voice)
+}
+
+/// The culture a Windows voice for a language name has (`ja` matches `ja-JP`). `None` leaves the default voice.
+pub fn windows_culture(language: &str) -> Option<&'static str> {
+    voice(language).map(|(_, culture, _)| *culture)
 }
 
 /// What the model answers.
@@ -258,6 +269,8 @@ mod tests {
         assert_eq!(macos_voice("English"), Some("Samantha"));
         assert_eq!(macos_voice("Chinese (Simplified)"), Some("Tingting"));
         assert_eq!(macos_voice("Klingon"), None);
+        assert_eq!(windows_culture("Japanese"), Some("ja"));
+        assert_eq!(windows_culture("Klingon"), None);
     }
 
     #[test]

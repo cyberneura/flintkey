@@ -759,14 +759,15 @@ With `quick_translate` in `settings.yaml`, the launcher translates what is typed
   (`output_config.format` with a JSON schema; forced tool use is refused by some models) makes the answer the
   detected and target languages, the translation, and the IPA of the English side when either side is English.
 - The answer is shown below the input, with the pronunciation. Enter copies the translation (as the calculator
-  does) and hides the window; Speak reads it aloud (`say` with a voice for the language on macOS, System.Speech on
-  Windows; no button on Linux); the modifier + Enter again translates again (a held-down repeat is ignored, and does not reach Enter either). Typing
+  does) and hides the window; Speak reads it aloud (`say` with a voice for the language on macOS; System.Speech on
+  Windows, with an installed voice of the language's culture when there is one; no button on Linux); the modifier + Enter again translates again (a held-down repeat is ignored, and does not reach Enter either). Typing
   hides the answer; it comes back if the text is the same again. When the settings change while the window is open,
   a shown answer goes away.
 - The request is made with curl. The URL, headers (with the API key) and body go through curl's standard input
   (`--config -`), so the key is not in the process list or on disk; with `env:NAME`, that variable is also removed
   from curl's environment. A 1Password reference is resolved for each translation, like a command's secrets, and
-  the key is not kept.
+  the key is not kept. 1Password's prompt takes the focus, which hides the launcher; when the answer arrives and the
+  launcher is hidden, it comes back with the text and the answer (the request is kept in the app, not the page).
 - Text over 2000 characters is not sent; the answer may use up to 8192 tokens (an answer cut off there is reported
   as too long); curl gives up after 30 seconds.
 - Copying sets `LC_CTYPE=UTF-8` for `pbcopy` (an app started from the Dock may have no locale), and gives `clip`

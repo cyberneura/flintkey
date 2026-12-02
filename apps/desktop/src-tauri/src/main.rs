@@ -79,6 +79,17 @@ struct AppState {
     /// Whether the window could be turned into a panel that receives keyboard input.
     #[cfg(target_os = "macos")]
     panel: AtomicBool,
+    /// A quick translation that finished while the window was hidden (by 1Password's prompt taking the focus).
+    /// Handed to the page once, when the window appears for it.
+    translated: Mutex<Option<Translated>>,
+}
+
+/// A quick translation and the text it is for.
+#[derive(Serialize)]
+struct Translated {
+    text: String,
+    result: Option<flintkey_core::translate::Translation>,
+    error: Option<String>,
 }
 
 /// The hotkeys that are registered.
@@ -110,6 +121,8 @@ struct View {
     showing: u64,
     /// Quick translation, when `settings.yaml` turns it on.
     translate: Option<TranslateView>,
+    /// A quick translation that finished while the window was hidden: show its text and answer.
+    translated: Option<Translated>,
 }
 
 /// What the page needs to offer quick translation.
@@ -176,6 +189,7 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
         opacity,
         showing: state.showing.lock().unwrap().id(),
         translate,
+        translated: state.translated.lock().unwrap().take(),
     }
 }
 
@@ -281,7 +295,30 @@ async fn translate(app: AppHandle, text: String) -> Result<flintkey_core::transl
             .quick_translate
             .clone()
             .ok_or_else(|| "Quick translation is not set up in settings.yaml".to_string())?;
-        translating::translate(&settings, &text)
+        let outcome = translating::translate(&settings, &text);
+        // 1Password's prompt takes the focus, which hides the window, and the page forgets the request. Bring the
+        // window back with the text and the answer.
+        if matches!(
+            flintkey_core::translate::KeySource::parse(&settings.api_key),
+            Some(flintkey_core::translate::KeySource::OnePassword(_))
+        ) {
+            let translated = Translated {
+                text,
+                result: outcome.as_ref().ok().cloned(),
+                error: outcome.as_ref().err().cloned(),
+            };
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let hidden = handle
+                    .get_webview_window(LAUNCHER)
+                    .is_some_and(|window| !window.is_visible().unwrap_or(true));
+                if hidden {
+                    *handle.state::<AppState>().translated.lock().unwrap() = Some(translated);
+                    show_launcher_on_main(&handle, Focus::Take);
+                }
+            });
+        }
+        outcome
     })
     .await
     .map_err(|error| error.to_string())?
@@ -857,6 +894,7 @@ fn main() -> ExitCode {
         has_key: AtomicBool::new(false),
         #[cfg(target_os = "macos")]
         panel: AtomicBool::new(false),
+        translated: Mutex::new(None),
     };
 
     tauri::Builder::default()

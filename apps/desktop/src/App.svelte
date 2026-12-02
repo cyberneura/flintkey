@@ -53,6 +53,8 @@
     /** Background opacity in percent. */
     opacity: number;
     showing: number;
+    /** A quick translation that finished while the window was hidden (1Password's prompt took the focus). */
+    translated: { text: string; result: Translation | null; error: string | null } | null;
   }
 
   let query = $state('');
@@ -181,6 +183,13 @@
     configDir = opened.config_dir;
     opacity = opened.opacity;
     applyTranslateSettings(opened.translate);
+    if (opened.translated) {
+      const { text, result, error } = opened.translated;
+      query = text;
+      translations += 1;
+      translation = { text, loading: false, result, error };
+      search(text);
+    }
   }
 
   /** The settings were read: a translation shown under other settings (or with translation turned off) goes. */
