@@ -768,7 +768,8 @@ With `quick_translate` in `settings.yaml`, the launcher translates what is typed
   from curl's environment. A 1Password reference is resolved for each translation, like a command's secrets, and
   the key is not kept. 1Password's prompt takes the focus, which hides the launcher; when the answer arrives and the
   launcher is hidden, it comes back with the text and the answer (the request is kept in the app, not the page). Only the latest request does this, and not after the user closed
-  the window (Esc, running a row, copying).
+  the window (Esc, the launcher hotkey, running a row, copying): every hide except one caused by losing the focus
+  cancels it.
 - Text over 2000 characters is not sent; the answer may use up to 8192 tokens (an answer cut off there is reported
   as too long); curl gives up after 30 seconds.
 - Copying sets `LC_CTYPE=UTF-8` for `pbcopy` (an app started from the Dock may have no locale), and gives `clip`

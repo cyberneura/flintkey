@@ -239,7 +239,6 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, que
     if !state.showing.lock().unwrap().claim(showing) {
         return Ok(());
     }
-    forget_translation(&state);
     // The calculator's row: copy the answer to the typed text. Worked out again from the query, so what is copied
     // is what the input says now.
     if id == calc::ID && state.session.lock().unwrap().answers_calculations() {
@@ -431,8 +430,7 @@ fn fire(app: &AppHandle, shortcut: Shortcut) {
 }
 
 #[tauri::command]
-fn hide(app: AppHandle, state: State<'_, AppState>) {
-    forget_translation(&state);
+fn hide(app: AppHandle) {
     hide_launcher(&app);
 }
 
@@ -750,6 +748,13 @@ fn present(app: &AppHandle, window: &WebviewWindow, focus: Focus) {
 }
 
 fn hide_launcher(app: &AppHandle) {
+    forget_translation(&app.state::<AppState>());
+    hide_window(app);
+}
+
+/// Hides the window without forgetting a quick translation on its way: for when the focus moved elsewhere, which
+/// 1Password's prompt does (the answer then brings the window back).
+fn hide_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window(LAUNCHER) else {
         return;
     };
@@ -1022,7 +1027,7 @@ fn main() -> ExitCode {
                 // never had keyboard input, so it does not hide here.
                 let had_key = window.state::<AppState>().has_key.load(Ordering::SeqCst);
                 if had_key && !holds_key_now(window, false) {
-                    hide_launcher(window.app_handle());
+                    hide_window(window.app_handle());
                 }
             }
             WindowEvent::CloseRequested { api, .. } => {
