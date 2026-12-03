@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde::ser::{SerializeMap, SerializeSeq, Serializer};
 use std::collections::BTreeMap;
 use std::str::FromStr;
-use yaml_edit::{Document, Mapping, ScalarValue, YamlValue};
+use yaml_edit::{Document, Mapping, ScalarValue, Sequence, YamlValue};
 
 /// The value of one key. Only the shapes that appear in command files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +216,28 @@ fn settings_fields(settings: &Settings) -> Fields {
         fields.push(("inherit", Node::Flag(chat.inherit)));
         out.push(("quick_chat", Node::Table(fields)));
     }
+    // Only when changed, so files written before this key existed do not gain it when another key is saved.
+    if settings.send_to != crate::send::defaults() {
+        out.push((
+            "send_to",
+            Node::Records(settings.send_to.iter().map(send_to_fields).collect()),
+        ));
+    }
     out
+}
+
+fn send_to_fields(destination: &crate::send::SendTo) -> Fields {
+    use crate::send::Target;
+    let mut fields: Fields = vec![("title", Node::Text(destination.title.clone()))];
+    match &destination.target {
+        Target::Url(url) => fields.push(("url", Node::Text(url.clone()))),
+        Target::Run(run) => fields.push(("run", Node::Text(run.clone()))),
+        Target::Spotlight => fields.push(("spotlight", Node::Flag(true))),
+    }
+    if let Some(modifier) = &destination.modifier {
+        fields.push(("modifier", Node::Text(modifier.name())));
+    }
+    fields
 }
 
 /// Text of a new `settings.yaml`.
@@ -360,19 +381,53 @@ fn apply(mapping: &Mapping, old: &Fields, new: &Fields) -> Option<()> {
             .find(|name| mapping.contains_key(*name));
         // A table is inserted with its first key only, and takes the others one by one below:
         // `YamlValue::Mapping` is sorted by key, so inserting it whole would write the keys in alphabetical order.
-        let (first, rest) = match want {
-            Node::Table(fields) if fields.len() > 1 => (Node::Table(fields[..1].to_vec()), Some(fields)),
-            _ => (want.clone(), None),
+        // A list of tables starts as its first table's first key, for the same reason.
+        let first = match want {
+            Node::Table(fields) if fields.len() > 1 => Node::Table(fields[..1].to_vec()),
+            Node::Records(records) => records_seed(records),
+            _ => want.clone(),
         };
         match predecessor {
             Some(predecessor) => mapping.insert_after(predecessor, *key, to_yaml(&first)).then_some(())?,
             None => mapping.insert_at_index(0, *key, to_yaml(&first)),
         }
-        if let Some(fields) = rest {
-            apply(&mapping.get_mapping(*key)?, &fields[..1].to_vec(), fields)?;
+        match want {
+            Node::Table(fields) if fields.len() > 1 => {
+                apply(&mapping.get_mapping(*key)?, &fields[..1].to_vec(), fields)?;
+            }
+            Node::Records(records) => fill_records(mapping, key, records)?,
+            _ => {}
         }
     }
     Some(())
+}
+
+/// What a list of tables is first written as: its first table with its first key only. [`fill_records`] adds the
+/// rest in order.
+fn records_seed(records: &[Fields]) -> Node {
+    Node::Records(records.iter().take(1).map(|record| record[..1].to_vec()).collect())
+}
+
+/// Completes the list at `key`, just written as [`records_seed`], to `records`.
+fn fill_records(mapping: &Mapping, key: &str, records: &[Fields]) -> Option<()> {
+    let Some(first) = records.first() else {
+        return Some(());
+    };
+    let sequence = mapping.get_sequence(key)?;
+    apply(sequence.get(0)?.as_mapping()?, &first[..1].to_vec(), first)?;
+    records[1..]
+        .iter()
+        .try_for_each(|record| push_record(&sequence, record))
+}
+
+/// Adds a table to the end of a list, its keys in their order.
+fn push_record(sequence: &Sequence, record: &Fields) -> Option<()> {
+    sequence.push(to_yaml(&Node::Table(record[..1].to_vec())));
+    apply(
+        sequence.get(sequence.len() - 1)?.as_mapping()?,
+        &record[..1].to_vec(),
+        record,
+    )
 }
 
 fn change(mapping: &Mapping, key: &str, have: Option<&Node>, want: &Node) -> Option<()> {
@@ -421,10 +476,37 @@ fn change(mapping: &Mapping, key: &str, have: Option<&Node>, want: &Node) -> Opt
                 return apply(&inner, have, want);
             }
         }
+        // Table by table, so the tables that did not change keep their text and comments. Only when the file's
+        // list is the one read (as many items, each a table), and neither list is empty: an empty one is written
+        // `[]`, which tables cannot be added to in place.
+        (Some(Node::Records(have)), Node::Records(want)) if !have.is_empty() && !want.is_empty() => {
+            let sequence = mapping.get_sequence(key).filter(|sequence| {
+                sequence.len() == have.len() && sequence.values().all(|item| item.as_mapping().is_some())
+            });
+            if let Some(sequence) = sequence {
+                let shared = have.len().min(want.len());
+                for index in 0..shared {
+                    if have[index] != want[index] {
+                        apply(sequence.get(index)?.as_mapping()?, &have[index], &want[index])?;
+                    }
+                }
+                for record in &want[shared..] {
+                    push_record(&sequence, record)?;
+                }
+                for _ in want.len()..have.len() {
+                    sequence.pop()?;
+                }
+                return Some(());
+            }
+        }
         _ => {}
     }
     // Scalars, and collections written in a shape the branches above cannot handle
     // (`os: macos` instead of a list), are replaced wholesale.
+    if let Node::Records(records) = want {
+        mapping.set(key, to_yaml(&records_seed(records)));
+        return fill_records(mapping, key, records);
+    }
     mapping.set(key, to_yaml(want));
     Some(())
 }

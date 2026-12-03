@@ -7,7 +7,17 @@
   import { intentFor, moveSelection } from './lib/keys';
   import { latestOnly } from './lib/latest';
   import { chatHint, type ChatSettings } from './lib/chat-key';
-  import { enterFit, fit, modifierLabel, noFlags, noneHeld, track, type Flags, type Held } from './lib/modifier';
+  import {
+    enterFit,
+    fit,
+    modifierLabel,
+    noFlags,
+    noneHeld,
+    track,
+    type Flags,
+    type Held,
+    type Modifiers,
+  } from './lib/modifier';
   import { afterKeyword, completion, hint, missing, type Param } from './lib/params';
   import { direction, type TranslateSettings, type Translation } from './lib/translate';
 
@@ -42,6 +52,16 @@
     translate: TranslateSettings | null;
     /** Quick chat, when the settings turn it on. */
     chat: ChatSettings | null;
+    /** The destinations of `send_to` that have keys of their own. */
+    send_to: SendTo[];
+  }
+
+  /** A place the typed text can be sent to with its keys and Enter (`send_to` in the settings). */
+  interface SendTo {
+    /** The id `run` takes. */
+    id: string;
+    title: string;
+    modifier: Modifiers;
   }
 
   interface View extends Refreshed {
@@ -68,6 +88,10 @@
   const chatModifierHeld = $derived(
     chatSettings !== null && fit(chatSettings.modifier, modifierFlags, modifierSides) === 'yes',
   );
+
+  let sendTo = $state<SendTo[]>([]);
+  /** The destination whose keys are held down: show what Enter with them does. */
+  const sendHeld = $derived(sendTo.find((destination) => fit(destination.modifier, modifierFlags, modifierSides) === 'yes'));
 
   function releaseModifiers() {
     modifierFlags = noFlags();
@@ -206,6 +230,7 @@
     opacity = opened.opacity;
     applyTranslateSettings(opened.translate);
     chatSettings = opened.chat;
+    sendTo = opened.send_to;
     if (opened.translated) {
       const { text, result, error } = opened.translated;
       query = text;
@@ -268,6 +293,7 @@
     configProblems = found.problems;
     applyTranslateSettings(found.translate);
     chatSettings = found.chat;
+    sendTo = found.send_to;
   }
 
   function search(text: string) {
@@ -340,7 +366,15 @@
       if (!event.repeat) startTranslation();
       return;
     }
-    if (chatFit === 'side' || translateFit === 'side') {
+    const sendFits = sendTo.map((destination) => enterFit(event, destination.modifier, modifierSides));
+    const sending = sendTo[sendFits.indexOf('yes')];
+    if (sending) {
+      event.preventDefault();
+      // Holding the keys repeats them: sent once, and the repeats must not run the selected row either.
+      if (!event.repeat && query.trim() !== '') send(sending);
+      return;
+    }
+    if (chatFit === 'side' || translateFit === 'side' || sendFits.includes('side')) {
       // The keys of a quick feature, but on the other side, or a side this window did not see go down (held since
       // before it was shown). Running the selected row instead would surprise; do nothing.
       event.preventDefault();
@@ -362,6 +396,16 @@
       invoke('open_settings');
     } else {
       selected = moveSelection(selected, rows.length, intent === 'next' ? 1 : -1);
+    }
+  }
+
+  /** Sends what is typed to a destination. An error (nothing could be started) is shown with the window kept open. */
+  async function send(destination: SendTo) {
+    try {
+      await invoke('run', { id: destination.id, showing, query });
+    } catch (error) {
+      notices = [String(error)];
+      configProblems = [];
     }
   }
 
@@ -536,6 +580,15 @@
         class="shrink-0 border-t border-zinc-700 px-5 py-3 text-xs text-zinc-400 select-none"
       >
         {chatHint(chatSettings, mac)}
+      </div>
+    {/if}
+
+    {#if sendHeld && query.trim() !== ''}
+      <div
+        data-annotate="send-hint"
+        class="shrink-0 border-t border-zinc-700 px-5 py-3 text-xs text-zinc-400 select-none"
+      >
+        {modifierLabel(sendHeld.modifier, mac)}↵ {sendHeld.title}
       </div>
     {/if}
 

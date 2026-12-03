@@ -6,6 +6,7 @@
 use flintkey_core::chat::{self, Provider, QuickChat};
 use flintkey_core::launch::TerminalApp;
 use flintkey_core::modifier::Modifiers;
+use flintkey_core::send::{self, SendTo, Target};
 use flintkey_core::settings::{self, Display, Settings};
 use flintkey_core::translate::{self, KeySource, QuickTranslate, Translator};
 use flintkey_core::{Action, Command, Os, Param};
@@ -24,6 +25,56 @@ pub struct SettingsForm {
     pub terminal: Option<String>,
     pub quick_translate: QuickTranslateForm,
     pub quick_chat: QuickChatForm,
+    /// The destinations of `send_to`, in order.
+    pub send_to: Vec<SendToForm>,
+}
+
+/// One destination of `send_to`. The address and the command are both kept, so switching the kind does not lose what
+/// was typed; only the one of the chosen kind is saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendToForm {
+    pub title: String,
+    /// `url` / `run` / `spotlight`.
+    pub kind: String,
+    pub url: String,
+    pub run: String,
+    /// The keys that send to it with Enter, as the file writes them. Empty means none.
+    pub modifier: String,
+}
+
+impl SendToForm {
+    fn from_settings(destination: &SendTo) -> Self {
+        let (kind, url, run) = match &destination.target {
+            Target::Url(url) => ("url", url.clone(), String::new()),
+            Target::Run(run) => ("run", String::new(), run.clone()),
+            Target::Spotlight => ("spotlight", String::new(), String::new()),
+        };
+        Self {
+            title: destination.title.clone(),
+            kind: kind.to_string(),
+            url,
+            run,
+            modifier: destination.modifier.map(|modifier| modifier.name()).unwrap_or_default(),
+        }
+    }
+
+    /// What is allowed but likely a mistake in the destination as typed (see [`SendTo::warnings`]); nothing for
+    /// one that cannot be saved yet.
+    pub fn warnings(&self) -> Vec<String> {
+        self.to_settings()
+            .map(|destination| destination.warnings())
+            .unwrap_or_default()
+    }
+
+    fn to_settings(&self) -> Result<SendTo, Vec<String>> {
+        SendTo::checked(&send::Written {
+            title: &self.title,
+            url: (self.kind == "url").then_some(self.url.as_str()),
+            run: (self.kind == "run").then_some(self.run.as_str()),
+            spotlight: self.kind == "spotlight",
+            modifier: Some(self.modifier.as_str()),
+        })
+    }
 }
 
 /// `quick_translate`. The file has no key for "off" (the section is absent), so the form keeps the fields while it
@@ -307,6 +358,7 @@ impl SettingsForm {
             terminal: settings.terminal.map(|app| app.name().to_string()),
             quick_translate: QuickTranslateForm::from_settings(settings.quick_translate.as_ref()),
             quick_chat: QuickChatForm::from_settings(settings.quick_chat.as_ref()),
+            send_to: settings.send_to.iter().map(SendToForm::from_settings).collect(),
         }
     }
 
@@ -335,16 +387,38 @@ impl SettingsForm {
         {
             problems.push(conflict);
         }
-        match display {
-            Some(display) if problems.is_empty() => Ok(Settings {
-                hotkey: self.hotkey.trim().to_string(),
-                display,
-                opacity: self.opacity,
-                terminal,
-                quick_translate,
-                quick_chat,
-            }),
-            _ => Err(problems),
+        let mut send_to = Vec::new();
+        for (index, destination) in self.send_to.iter().enumerate() {
+            match destination.to_settings() {
+                Ok(destination) => send_to.push(destination),
+                // Named by its place and title: two may have the same problem, and a title may be the problem.
+                Err(found) => {
+                    problems.extend(found.into_iter().map(|problem| {
+                        format!("`send_to` {} (\"{}\"): {problem}", index + 1, destination.title.trim())
+                    }))
+                }
+            }
+        }
+        let Some(display) = display.filter(|_| problems.is_empty()) else {
+            return Err(problems);
+        };
+        let settings = Settings {
+            hotkey: self.hotkey.trim().to_string(),
+            display,
+            opacity: self.opacity,
+            terminal,
+            quick_translate,
+            quick_chat,
+            send_to,
+        };
+        let conflicts = send::modifier_conflicts(&settings.send_to, &settings::quick_modifiers(&settings));
+        if conflicts.is_empty() {
+            Ok(settings)
+        } else {
+            Err(conflicts
+                .into_iter()
+                .map(|(_, conflict)| format!("`send_to`: {conflict}"))
+                .collect())
         }
     }
 }
@@ -581,6 +655,7 @@ mod tests {
             terminal: Some(TerminalApp::Terminal),
             quick_translate: None,
             quick_chat: None,
+            send_to: send::defaults(),
         };
         let mut bad = SettingsForm::from_settings(&settings);
         bad.display = "left".into();
@@ -769,6 +844,85 @@ mod tests {
             ]
         );
         assert!(!format!("{form:?}").contains("sk-secret-value"));
+    }
+
+    #[test]
+    fn destinations_survive_a_trip_through_the_form_and_only_the_chosen_kind_is_saved() {
+        // Arrange: the defaults, a list of the user's own, and none.
+        let sources = [
+            "hotkey: alt+space\n",
+            "send_to:\n  - title: Wiki\n    url: ' https://wiki.example.com/?q={query} '\n    modifier: right-ctrl\n  - title: Note\n    run: |\n      ~/bin/note {query}\n  - title: Spotlight\n    spotlight: true\n",
+            "send_to: []\n",
+        ];
+        let mut switched = SettingsForm::from_settings(&Settings::default());
+        // What was typed for the other kind stays in the form and is not saved.
+        switched.send_to[0].kind = "run".into();
+        switched.send_to[0].run = "open -a Notes {query}".into();
+
+        // Act / Assert
+        for source in sources {
+            let settings = settings::parse_settings(source).unwrap();
+            assert_eq!(
+                SettingsForm::from_settings(&settings).to_settings(),
+                Ok(settings),
+                "{source}"
+            );
+        }
+        let switched = switched.to_settings().unwrap();
+        assert_eq!(switched.send_to[0].target, Target::Run("open -a Notes {query}".into()));
+        assert_eq!(switched.send_to[1..], send::defaults()[1..]);
+    }
+
+    #[test]
+    fn every_problem_of_the_destinations_is_reported_by_place_and_overlapping_keys_are_refused() {
+        // Arrange
+        let mut broken = SettingsForm::from_settings(&Settings::default());
+        broken.send_to[0].title = " ".into();
+        broken.send_to[1].url = "https://chatgpt.com/".into();
+        broken.send_to[2].kind = "mail".into();
+        let mut overlapping = SettingsForm {
+            quick_translate: translate_on(),
+            ..plain_form()
+        };
+        overlapping.send_to[0].modifier = "right-alt".into();
+        overlapping.send_to[1].modifier = "ctrl".into();
+        overlapping.send_to[3].modifier = "left-ctrl".into();
+        let mut apart = overlapping.clone();
+        apart.send_to[0].modifier = "alt+shift".into();
+        apart.send_to[3].modifier = "meta".into();
+
+        // Act / Assert
+        assert_eq!(
+            broken.to_settings(),
+            Err(vec![
+                "`send_to` 1 (\"\"): `title` must not be empty".to_string(),
+                "`send_to` 2 (\"Send to ChatGPT\"): `url` must contain `{query}`, where the typed text goes"
+                    .to_string(),
+                "`send_to` 3 (\"Send to Claude\"): needs exactly one of `url`, `run` and `spotlight: true`".to_string(),
+            ])
+        );
+        assert_eq!(
+            overlapping.to_settings(),
+            Err(vec![
+                "`send_to`: the `modifier` of \"Search Google\" (`right-alt`) would also start `quick_translate.modifier` (`alt`); give one of them another key or the other side".to_string(),
+                "`send_to`: the `modifier` of \"Send to Spotlight\" (`left-ctrl`) would also start \"Send to ChatGPT\" (`ctrl`); give one of them another key or the other side".to_string(),
+            ])
+        );
+        assert!(apart.to_settings().is_ok());
+        // Quick chat's keys are taken too, while it is on.
+        let mut chat = SettingsForm {
+            quick_chat: chat_on(),
+            ..plain_form()
+        };
+        chat.send_to[2].modifier = "left-cmd".into();
+        assert_eq!(
+            chat.to_settings(),
+            Err(vec![
+                "`send_to`: the `modifier` of \"Send to Claude\" (`left-meta`) would also start `quick_chat.modifier` (`meta`); give one of them another key or the other side".to_string(),
+            ])
+        );
+        chat.quick_chat.enabled = false;
+        assert!(chat.to_settings().is_ok());
     }
 
     #[test]

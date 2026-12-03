@@ -682,6 +682,7 @@ mod tests {
             terminal: Some(crate::launch::TerminalApp::Terminal),
             quick_translate: None,
             quick_chat: None,
+            send_to: crate::send::defaults(),
         };
 
         // Act
@@ -886,6 +887,88 @@ quick_translate:
         assert!(after_provider.contains("  provider: script\n"), "{after_provider}");
         assert!(after_provider.contains("  run: ~/bin/translate\n"), "{after_provider}");
         assert!(!after_provider.contains("model"), "{after_provider}");
+        assert_eq!(store.load_settings().unwrap(), Ok(settings));
+    }
+
+    #[test]
+    fn send_to_is_written_only_when_it_differs_from_the_defaults() {
+        // Arrange
+        let (_dir, store) = store();
+        write(&store, "settings.yaml", HAND_WRITTEN_SETTINGS);
+        let mut settings = store.load_settings().unwrap().unwrap();
+
+        // Act: another key first, then the destinations.
+        settings.opacity = 80;
+        store.save_settings(&settings).unwrap();
+        let without = store.read_settings_source().unwrap();
+        settings.send_to.truncate(1);
+        settings.send_to[0].modifier = Some(crate::modifier::Modifiers::parse("right-ctrl").unwrap());
+        store.save_settings(&settings).unwrap();
+        let with = store.read_settings_source().unwrap();
+        settings.send_to.clear();
+        store.save_settings(&settings).unwrap();
+        let off = store.read_settings_source().unwrap();
+
+        // Assert
+        assert!(!without.contains("send_to"), "{without}");
+        assert!(
+            with.starts_with("# my machine\nhotkey: alt+space   # the launcher\n"),
+            "{with}"
+        );
+        assert!(with.contains("send_to:\n"), "{with}");
+        assert!(with.contains("title: Search Google"), "{with}");
+        assert!(with.contains("modifier: right-ctrl"), "{with}");
+        assert!(!with.contains("ChatGPT"), "{with}");
+        assert!(off.contains("send_to: []"), "{off}");
+        assert_eq!(store.load_settings().unwrap(), Ok(settings));
+        // The keys of a destination in the order of a new file, not alphabetical.
+        assert!(
+            with.ends_with(
+                "send_to:\n- title: Search Google\n  url: https://www.google.com/search?q={query}\n  modifier: right-ctrl\n"
+            ),
+            "{with}"
+        );
+    }
+
+    #[test]
+    fn changing_one_destination_keeps_the_others_and_their_comments() {
+        // Arrange
+        let (_dir, store) = store();
+        let written = "\
+send_to:
+  # the team wiki
+  - title: Wiki   # ours
+    url: https://wiki.example.com/?q={query}
+  # notes
+  - title: Note
+    run: ~/bin/note {query}
+";
+        write(&store, "settings.yaml", written);
+        let mut settings = store.load_settings().unwrap().unwrap();
+
+        // Act: keys for the second, then a third added, then the last two removed.
+        settings.send_to[1].modifier = Some(crate::modifier::Modifiers::parse("ctrl").unwrap());
+        store.save_settings(&settings).unwrap();
+        let keyed = store.read_settings_source().unwrap();
+        settings.send_to.push(crate::send::defaults().remove(3));
+        store.save_settings(&settings).unwrap();
+        let added = store.read_settings_source().unwrap();
+        settings.send_to.pop();
+        settings.send_to.pop();
+        let saved = store.save_settings(&settings).unwrap();
+        let removed = store.read_settings_source().unwrap();
+
+        // Assert
+        assert_eq!(keyed, format!("{written}    modifier: ctrl\n"));
+        assert_eq!(
+            added,
+            format!("{written}    modifier: ctrl\n  - title: Send to Spotlight\n    spotlight: true\n")
+        );
+        assert_eq!(
+            removed,
+            "send_to:\n  # the team wiki\n  - title: Wiki   # ours\n    url: https://wiki.example.com/?q={query}\n  # notes\n"
+        );
+        assert_eq!(saved, Saved::Edited);
         assert_eq!(store.load_settings().unwrap(), Ok(settings));
     }
 

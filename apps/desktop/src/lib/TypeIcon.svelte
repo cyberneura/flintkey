@@ -36,6 +36,11 @@
       <path
         d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"
       />
+    {:else if kind === 'send'}
+      <!-- An arrow leaving a box: the text is sent somewhere. -->
+      <path d="M13 5h6v6" />
+      <path d="M19 5l-8 8" />
+      <path d="M17 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4" />
     {:else if kind === 'calc'}
       <!-- A calculator. -->
       <rect x="5" y="3" width="14" height="18" rx="2" />

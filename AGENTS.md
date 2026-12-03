@@ -6,7 +6,8 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
 
 - `crates/flintkey-core`: Core that does not depend on a rendering engine. Reading, writing and validating settings,
   actions, parameters (`params.rs`: splitting the input, putting values into actions, warnings), secrets, search, and
-  the built-in commands (`system.rs` for the OS, `builtin.rs` for Flintkey itself),
+  the built-in commands (`system.rs` for the OS, `builtin.rs` for Flintkey itself), the places typed text can be sent
+  to (`send.rs`),
   conversion from Alfred (`alfred.rs`; the CLI turns the plist into JSON with `plutil`
   and passes that in).
   - `examples/flintkey.rs`: CLI (`list` / `plan` / `run` / `import-alfred`).

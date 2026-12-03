@@ -15,6 +15,7 @@ With `quick_translate` in `settings.yaml`, Option+Enter (configurable) translate
 With `quick_chat`, Command+Enter (configurable) opens a chat with Claude Code or Codex (your installed CLI) in a folder you choose, or with the model on the Mac (`fm`, Apple Foundation Models, macOS 27 and later), starting with the typed text.
 The keys held with Enter can be several modifier keys, and the left or the right key of a pair (`shift+meta`, `right-alt`).
 Both can be turned on in the settings window too.
+When nothing matches what you typed, the list offers to send the text somewhere instead: Search Google, Send to ChatGPT, Send to Claude, Send to Spotlight. The list is yours to change (`send_to`: any web address or shell command), and a destination can have keys of its own that send to it with Enter. No prefixes: type first, choose where it goes afterwards.
 Rows show the command's own icon, the site's favicon or app's icon, the tag's icon, or a default icon for the type.
 There is no plugin support yet.
 

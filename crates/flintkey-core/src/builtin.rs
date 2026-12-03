@@ -21,6 +21,7 @@ pub enum Pane {
     Commands,
     Translate,
     Chat,
+    Send,
     About,
 }
 
@@ -31,6 +32,7 @@ impl Pane {
             Pane::Commands => "commands",
             Pane::Translate => "translate",
             Pane::Chat => "chat",
+            Pane::Send => "send",
             Pane::About => "about",
         }
     }
@@ -91,6 +93,15 @@ const ENTRIES: &[Entry] = &[
         title: "Quick Chat Settings",
         keywords: &["quick chat"],
         detail: "Open the quick chat settings",
+        param: None,
+    },
+    Entry {
+        id: "send-to",
+        title: "Send To Settings",
+        // Not `send to`: `se` would then put this above System Settings, as keyword prefix matches with equal use
+        // are ordered by title. The title still matches `send`.
+        keywords: &["destinations"],
+        detail: "Open the settings of where typed text can be sent",
         param: None,
     },
     Entry {
@@ -162,6 +173,7 @@ pub fn request(id: &str, typed: &str) -> Option<Request> {
         "commands" => Request::Settings(Pane::Commands),
         "quick-translation" => Request::Settings(Pane::Translate),
         "quick-chat" => Request::Settings(Pane::Chat),
+        "send-to" => Request::Settings(Pane::Send),
         "about" => Request::Settings(Pane::About),
         "config-folder" => Request::ConfigFolder,
         "new-command" => {
@@ -212,6 +224,7 @@ mod tests {
             Some(Request::Settings(Pane::Translate))
         );
         assert_eq!(request("flintkey:quick-chat", ""), Some(Request::Settings(Pane::Chat)));
+        assert_eq!(request("flintkey:send-to", ""), Some(Request::Settings(Pane::Send)));
         assert_eq!(request("flintkey:about", ""), Some(Request::Settings(Pane::About)));
         assert_eq!(request("flintkey:config-folder", ""), Some(Request::ConfigFolder));
     }

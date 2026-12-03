@@ -4,6 +4,7 @@ use crate::chat::{self, Provider, QuickChat};
 use crate::diagnostic::Diagnostic;
 use crate::launch::TerminalApp;
 use crate::modifier::Modifiers;
+use crate::send::{self, SendTo};
 use crate::translate::{self, KeySource, QuickTranslate, Translator};
 use serde::Deserialize;
 use serde_saphyr::Spanned;
@@ -27,6 +28,8 @@ pub struct Settings {
     pub quick_translate: Option<QuickTranslate>,
     /// `None`: quick chat is off.
     pub quick_chat: Option<QuickChat>,
+    /// Where the launcher's text can be sent (see [`send`]). Not written: [`send::defaults`]. Empty: nowhere.
+    pub send_to: Vec<SendTo>,
 }
 
 /// The screen the launcher window appears on.
@@ -63,6 +66,7 @@ impl Default for Settings {
             terminal: None,
             quick_translate: None,
             quick_chat: None,
+            send_to: send::defaults(),
         }
     }
 }
@@ -75,6 +79,17 @@ struct RawSettings {
     terminal: Option<RawTerminal>,
     quick_translate: Option<Spanned<RawQuickTranslate>>,
     quick_chat: Option<Spanned<RawQuickChat>>,
+    send_to: Option<Vec<Spanned<RawSendTo>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSendTo {
+    title: Option<String>,
+    url: Option<String>,
+    run: Option<String>,
+    spotlight: Option<bool>,
+    modifier: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -178,11 +193,63 @@ pub fn parse_settings(source: &str) -> Result<Settings, Vec<Diagnostic>> {
         settings.quick_chat = quick_chat(raw, translate_modifier, &mut problems);
     }
 
+    if let Some(raw) = raw.send_to {
+        settings.send_to = send_to(raw, &settings, &mut problems);
+    }
+
     if problems.is_empty() {
         Ok(settings)
     } else {
         Err(problems)
     }
+}
+
+/// The modifier keys of the quick features that are on, by the name of their setting: what a destination of
+/// `send_to` must not overlap.
+pub fn quick_modifiers(settings: &Settings) -> Vec<(&'static str, Modifiers)> {
+    let translate = settings
+        .quick_translate
+        .as_ref()
+        .map(|translate| ("quick_translate.modifier", translate.modifier));
+    let chat = settings
+        .quick_chat
+        .as_ref()
+        .map(|chat| ("quick_chat.modifier", chat.modifier));
+    translate.into_iter().chain(chat).collect()
+}
+
+/// Problems are reported at the destination they are about.
+fn send_to(raw: Vec<Spanned<RawSendTo>>, settings: &Settings, problems: &mut Vec<Diagnostic>) -> Vec<SendTo> {
+    let before = problems.len();
+    let mut destinations = Vec::new();
+    let mut places = Vec::new();
+    for entry in &raw {
+        let written = send::Written {
+            title: entry.value.title.as_deref().unwrap_or_default(),
+            url: entry.value.url.as_deref(),
+            run: entry.value.run.as_deref(),
+            spotlight: entry.value.spotlight == Some(true),
+            modifier: entry.value.modifier.as_deref(),
+        };
+        match SendTo::checked(&written) {
+            Ok(destination) => {
+                destinations.push(destination);
+                places.push(entry);
+            }
+            Err(found) => problems.extend(
+                found
+                    .into_iter()
+                    .map(|problem| problem_at(entry, format!("`send_to`: {problem}"))),
+            ),
+        }
+    }
+    // Only among destinations that are all readable: a conflict with one that is about to change says little.
+    if problems.len() == before {
+        for (index, conflict) in send::modifier_conflicts(&destinations, &quick_modifiers(settings)) {
+            problems.push(problem_at(places[index], format!("`send_to`: {conflict}")));
+        }
+    }
+    destinations
 }
 
 fn quick_translate(raw: Spanned<RawQuickTranslate>, problems: &mut Vec<Diagnostic>) -> Option<QuickTranslate> {
@@ -380,6 +447,7 @@ mod tests {
                     terminal: None,
                     quick_translate: None,
                     quick_chat: None,
+                    send_to: crate::send::defaults(),
                 }
             );
         }
@@ -404,6 +472,7 @@ mod tests {
                 terminal: Some(TerminalApp::WindowsTerminal),
                 quick_translate: None,
                 quick_chat: None,
+                send_to: crate::send::defaults(),
             }
         );
     }
@@ -754,6 +823,83 @@ mod tests {
         );
         assert!(parse_settings(apart).is_ok());
         assert!(parse_settings(more_keys).is_ok());
+    }
+
+    #[test]
+    fn send_to_has_its_defaults_unless_written_and_an_empty_list_turns_it_off() {
+        // Arrange
+        let written = "send_to:\n  - title: Search the wiki\n    url: https://wiki.example.com/?q={query}\n    modifier: ctrl\n  - title: Note it\n    run: ~/bin/note {query}\n  - title: Spotlight\n    spotlight: true\n";
+
+        // Act
+        let defaults = parse_settings("hotkey: alt+space\n").unwrap().send_to;
+        let off = parse_settings("send_to: []\n").unwrap().send_to;
+        let own = parse_settings(written).unwrap().send_to;
+
+        // Assert
+        assert_eq!(defaults, send::defaults());
+        assert_eq!(off, []);
+        assert_eq!(
+            own,
+            [
+                SendTo {
+                    title: "Search the wiki".into(),
+                    target: send::Target::Url("https://wiki.example.com/?q={query}".into()),
+                    modifier: Some(Modifiers::parse("ctrl").unwrap()),
+                },
+                SendTo {
+                    title: "Note it".into(),
+                    target: send::Target::Run("~/bin/note {query}".into()),
+                    modifier: None,
+                },
+                SendTo {
+                    title: "Spotlight".into(),
+                    target: send::Target::Spotlight,
+                    modifier: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn send_to_problems_are_reported_at_their_destination() {
+        // Arrange: no title and no placeholder; two targets; an unknown key; keys that quick translation has.
+        let broken = "send_to:\n  - url: https://example.com/\n  - title: Both\n    url: https://example.com/?q={query}\n    spotlight: true\n";
+        let unknown = "send_to:\n  - title: A\n    link: https://example.com/?q={query}\n";
+        let overlap = "quick_translate:\n  modifier: alt\nsend_to:\n  - title: A\n    url: https://example.com/?q={query}\n    modifier: right-alt\n";
+        let problems = |source: &str| -> Vec<String> {
+            parse_settings(source)
+                .unwrap_err()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+
+        // Act / Assert
+        assert_eq!(
+            problems(broken),
+            [
+                "line 2, column 5: `send_to`: `title` must not be empty",
+                "line 2, column 5: `send_to`: `url` must contain `{query}`, where the typed text goes",
+                "line 3, column 5: `send_to`: needs exactly one of `url`, `run` and `spotlight: true`",
+            ]
+        );
+        assert_eq!(problems(unknown).len(), 1);
+        assert_eq!(
+            problems(overlap),
+            [
+                "line 4, column 5: `send_to`: the `modifier` of \"A\" (`right-alt`) would also start `quick_translate.modifier` (`alt`); give one of them another key or the other side"
+            ]
+        );
+        let chat_overlap = "quick_chat:\n  provider: codex\nsend_to:\n  - title: A\n    url: https://example.com/?q={query}\n    modifier: cmd\n";
+        assert_eq!(
+            problems(chat_overlap),
+            [
+                "line 4, column 5: `send_to`: the `modifier` of \"A\" (`meta`) would also start `quick_chat.modifier` (`meta`); give one of them another key or the other side"
+            ]
+        );
+        // The feature that has the keys is off: nothing to overlap.
+        let chat_off = "send_to:\n  - title: A\n    url: https://example.com/?q={query}\n    modifier: cmd\n";
+        assert!(parse_settings(chat_off).is_ok());
     }
 
     #[test]

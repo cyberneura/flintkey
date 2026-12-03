@@ -27,6 +27,16 @@ export interface QuickChatForm {
   inherit: boolean;
 }
 
+/** One destination of `send_to`. The address and the command are both kept; only the chosen kind's is saved. */
+export interface SendToForm {
+  title: string;
+  kind: 'url' | 'run' | 'spotlight';
+  url: string;
+  run: string;
+  /** The keys that send to it with Enter, as the file writes them. Empty: none. */
+  modifier: string;
+}
+
 export interface SettingsForm {
   hotkey: string;
   display: string;
@@ -34,6 +44,7 @@ export interface SettingsForm {
   terminal: string | null;
   quick_translate: QuickTranslateForm;
   quick_chat: QuickChatForm;
+  send_to: SendToForm[];
 }
 
 export interface ProviderChoice {
@@ -77,6 +88,8 @@ export interface SettingsPage {
   languages: [string, string][];
   /** Where quick chat runs when no folder is set. */
   chat_directory: string;
+  /** The destinations `send_to` has when it is not written. */
+  send_to_defaults: SendToForm[];
 }
 
 /** Shown until the settings have loaded. */
@@ -95,6 +108,7 @@ export const emptySettings = (): SettingsForm => ({
     run: '',
   },
   quick_chat: { enabled: false, modifier: 'meta', provider: 'claude', model: '', directory: '', inherit: false },
+  send_to: [],
 });
 
 export interface AboutInfo {
@@ -211,6 +225,8 @@ export const api = {
   launchAtLoginSet: (enabled: boolean) => invoke<boolean>('launch_at_login_set', { enabled }),
   reveal: (id: string | null) => invoke<void>('reveal', { id }),
   openKeyboardSettings: () => invoke<void>('open_keyboard_settings'),
+  /** For each destination as typed, what is allowed but likely a mistake in it. */
+  sendToWarnings: (destinations: SendToForm[]) => invoke<string[][]>('send_to_warnings', { destinations }),
   /** Taken: asked again, it is empty until the app has another request. */
   settingsRequest: () => invoke<SettingsRequest>('settings_request'),
   /** The system's folder picker. `null` when it was cancelled. A folder in the home directory comes back as `~/…`. */

@@ -27,6 +27,7 @@ use flintkey_core::calc;
 use flintkey_core::launch::{self, Plan};
 use flintkey_core::paths;
 use flintkey_core::secrets::OnePassword;
+use flintkey_core::send::Handover;
 use hotkeys::{Registered, Target};
 use placement::{Monitor, Position, Rect};
 use serde::Serialize;
@@ -143,6 +144,8 @@ struct View {
     translated: Option<Translated>,
     /// Quick chat, when `settings.yaml` turns it on.
     chat: Option<ChatView>,
+    /// The destinations of `send_to` that have keys of their own.
+    send_to: Vec<SendView>,
 }
 
 /// What the launcher needs to offer quick chat.
@@ -214,6 +217,30 @@ struct Refreshed {
     translate: Option<TranslateView>,
     /// Quick chat, when `settings.yaml` turns it on.
     chat: Option<ChatView>,
+    /// The destinations of `send_to` that have keys of their own.
+    send_to: Vec<SendView>,
+}
+
+/// A destination of `send_to` the launcher can send to with its keys and Enter, whatever the list shows.
+#[derive(Serialize)]
+struct SendView {
+    /// What `run` takes to send to it.
+    id: String,
+    title: String,
+    modifier: flintkey_core::modifier::Modifiers,
+}
+
+fn send_views(session: &Session) -> Vec<SendView> {
+    session
+        .destinations()
+        .filter_map(|(index, destination)| {
+            Some(SendView {
+                id: flintkey_core::send::id(index, destination),
+                title: destination.title.clone(),
+                modifier: destination.modifier?,
+            })
+        })
+        .collect()
 }
 
 // The launcher's commands run off the main thread (`async`): the main thread delivers key presses to the window,
@@ -227,6 +254,7 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
         problems,
         translate,
         chat,
+        send_to,
     } = refreshed(&state, &query);
     let (config_dir, opacity) = {
         let session = state.session.lock().unwrap();
@@ -242,6 +270,7 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
         translate,
         translated: state.translated.lock().unwrap().take(),
         chat,
+        send_to,
     }
 }
 
@@ -259,6 +288,7 @@ fn refreshed(state: &AppState, query: &str) -> Refreshed {
         problems,
         translate: translate_view(&session),
         chat: chat_view(&session),
+        send_to: send_views(&session),
     }
 }
 
@@ -299,6 +329,17 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, que
         copy_and_hide(app, answer.text, showing);
         return Ok(());
     }
+    // A destination of `send_to`: hand the typed text over.
+    let shell = std::env::var("SHELL").ok();
+    let handover = state.session.lock().unwrap().handover(&id, &query, shell.as_deref());
+    if let Some(handover) = handover {
+        let sent = handover.and_then(|handover| send(&app, &state, handover, shell.as_deref()));
+        if sent.is_err() {
+            // Keep the window open so the user can pick something else.
+            state.showing.lock().unwrap().release(showing);
+        }
+        return sent;
+    }
     // One of Flintkey's own commands: the app does it itself.
     let own = state.session.lock().unwrap().own_request(&id, &query);
     if let Some(request) = own {
@@ -330,6 +371,56 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, que
 
     std::thread::spawn(move || execute_and_record(&app, &id, &plan));
     Ok(())
+}
+
+/// Hands the launcher's text over as `handover` says, and hides the window. An error is one found before anything
+/// was started; the window stays open for it.
+fn send(app: &AppHandle, state: &AppState, handover: Handover, shell: Option<&str>) -> Result<(), String> {
+    match handover {
+        Handover::Launch(action) => {
+            let path = std::env::var("PATH").ok();
+            let plan = state
+                .session
+                .lock()
+                .unwrap()
+                .plan_action(&action, shell, path.as_deref())?;
+            hide_launcher(app);
+            let app = app.clone();
+            // On another thread, like a command: opening waits for the system's opener.
+            std::thread::spawn(move || {
+                if let Err(error) = launch::execute(&plan, &OnePassword::locate()) {
+                    notify(&app, format!("Could not send: {error}"));
+                }
+            });
+            Ok(())
+        }
+        Handover::Spotlight(text) => {
+            if !cfg!(target_os = "macos") {
+                return Err("Spotlight is part of macOS".to_string());
+            }
+            hide_launcher(app);
+            show_in_spotlight(app, text);
+            Ok(())
+        }
+    }
+}
+
+/// Asks the system for Spotlight's results for `text`, which it shows in a Finder window.
+fn show_in_spotlight(app: &AppHandle, text: String) {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        // AppKit is asked on the main thread.
+        let _ = app.run_on_main_thread(move || {
+            use objc2_app_kit::NSWorkspace;
+            use objc2_foundation::NSString;
+            if !NSWorkspace::sharedWorkspace().showSearchResultsForQueryString(&NSString::from_str(&text)) {
+                notify(&handle, "Spotlight could not show its results".to_string());
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, text);
 }
 
 /// Copies `text` to the clipboard, then hides the window. Copying first means that pasting right after the window
@@ -1217,6 +1308,7 @@ fn main() -> ExitCode {
             settings_ui::open_settings,
             settings_ui::settings_request,
             settings_ui::pick_folder,
+            settings_ui::send_to_warnings,
             about::about_info,
             about::open_repository,
         ])

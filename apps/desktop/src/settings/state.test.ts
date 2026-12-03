@@ -23,6 +23,7 @@ function pageOf(form: SettingsForm, source = 'hotkey: alt+space\n'): SettingsPag
     ],
     languages: [],
     chat_directory: '/state/chat',
+    send_to_defaults: [],
   };
 }
 

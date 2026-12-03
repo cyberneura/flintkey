@@ -7,6 +7,7 @@ use flintkey_core::calc;
 use flintkey_core::icon::{self, ICONS_FILE, IconConfig, IconSource};
 use flintkey_core::launch::{self, Machine, Plan, Process};
 use flintkey_core::search::Searcher;
+use flintkey_core::send::{self, Handover, SendTo};
 use flintkey_core::settings::Settings;
 use flintkey_core::store::{LoadedCommands, Store, StoredCommand};
 use flintkey_core::usage::{USAGE_FILE, Usage};
@@ -27,8 +28,8 @@ pub struct Row {
     pub title: String,
     pub keywords: Vec<String>,
     pub hotkey: Option<String>,
-    /// `url` / `app` / `script` / `terminal`, `calc` for the calculator's answer, or `flintkey` for a command of
-    /// Flintkey itself.
+    /// `url` / `app` / `script` / `terminal`, `calc` for the calculator's answer, `flintkey` for a command of
+    /// Flintkey itself, or `send` for a destination of `send_to`.
     pub kind: &'static str,
     /// One line describing what happens (URL, app name, command).
     pub detail: String,
@@ -430,9 +431,16 @@ impl Session {
             .collect()
     }
 
-    /// Things in the command files that are allowed but likely a mistake (see [`params::warnings`]).
-    pub fn warnings(&self) -> &[String] {
-        &self.command_warnings
+    /// Things in the command files and in `send_to` that are allowed but likely a mistake (see
+    /// [`params::warnings`]).
+    pub fn warnings(&self) -> Vec<String> {
+        let destinations = self.settings.send_to.iter().flat_map(|destination| {
+            destination
+                .warnings()
+                .into_iter()
+                .map(move |warning| format!("{SETTINGS_FILE}: `send_to` \"{}\": {warning}", destination.title))
+        });
+        self.command_warnings.iter().cloned().chain(destinations).collect()
     }
 
     /// Returns the commands, built-in commands and apps matching `query`, best match first. An empty query lists
@@ -457,7 +465,42 @@ impl Session {
                 .is_some_and(|first| first.keywords.iter().any(|keyword| keyword.eq_ignore_ascii_case(typed)));
             rows.insert(usize::from(keyword_first), calc_row(&answer));
         }
+        // Nothing matches what is typed: offer where it can be sent instead.
+        if rows.is_empty() && !empty {
+            rows.extend(
+                self.destinations()
+                    .map(|(index, destination)| send_row(send::id(index, destination), destination)),
+            );
+        }
         rows
+    }
+
+    /// The destinations of `send_to` this OS has, with their position in the settings.
+    pub fn destinations(&self) -> impl Iterator<Item = (usize, &SendTo)> {
+        self.settings
+            .send_to
+            .iter()
+            .enumerate()
+            .filter(|(_, destination)| destination.applies_to(self.os))
+    }
+
+    /// What sending `typed` (the launcher's input) to the destination `id` names takes. `None` when `id` is not a
+    /// destination's, including a command file that was given such an id by hand.
+    pub fn handover(&self, id: &str, typed: &str, shell: Option<&str>) -> Option<Result<Handover, String>> {
+        if self.commands.iter().any(|stored| stored.id == id) {
+            return None;
+        }
+        Some(send::find(id, &self.settings.send_to)?.and_then(|destination| {
+            if !destination.applies_to(self.os) {
+                return Err(format!("\"{}\" is not available on this system", destination.title));
+            }
+            destination.handover(typed, params::Shell::of(self.os, shell))
+        }))
+    }
+
+    /// The plan for something a destination launches (see [`Session::handover`]).
+    pub fn plan_action(&self, action: &Action, shell: Option<&str>, path: Option<&str>) -> Result<Plan, String> {
+        launch::plan(action, &self.machine(shell, path)).map_err(|error| error.to_string())
     }
 
     /// Whether the calculator's row can be shown and run: not when a command file was given its id by hand (a file
@@ -602,6 +645,28 @@ fn calc_row(answer: &calc::Answer) -> Row {
         kind: "calc",
         detail: format!("{} · Enter to copy", answer.expression),
         icons: Vec::new(),
+        params: Vec::new(),
+        help: false,
+    }
+}
+
+/// The row of a destination of `send_to`. A web address shows its site's icon.
+fn send_row(id: String, destination: &SendTo) -> Row {
+    let icons = match &destination.target {
+        send::Target::Url(url) => flintkey_core::favicon::site_root(url)
+            .map(|root| IconRef::Favicon { url: root })
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    };
+    Row {
+        id,
+        title: destination.title.clone(),
+        keywords: Vec::new(),
+        hotkey: None,
+        kind: send::KIND,
+        detail: destination.detail(),
+        icons,
         params: Vec::new(),
         help: false,
     }
@@ -941,6 +1006,129 @@ mod tests {
         }
     }
 
+    #[test]
+    fn destinations_are_offered_only_when_nothing_matches_what_is_typed() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command(
+            "wiki",
+            "title: Team wiki\nkeyword: wiki\ntype: url\nurl: https://wiki.example.com/\n",
+        );
+        let mut mac = Session::new(
+            fixture.dir.path().join("config"),
+            &fixture.dir.path().join("state"),
+            PathBuf::from("/Users/me"),
+            Os::Macos,
+        )
+        .with_app_folders(Vec::new());
+        mac.reload();
+        let mut windows = fixture.session(Os::Windows);
+        windows.reload();
+
+        // Act
+        let empty = mac.search("");
+        let matching = mac.search("wiki");
+        let nothing = mac.search("今日の天気");
+        let elsewhere = windows.search("今日の天気");
+
+        // Assert
+        assert!(empty.iter().all(|row| row.kind != "send"), "{empty:?}");
+        assert_eq!(matching.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["wiki"]);
+        assert_eq!(
+            nothing
+                .iter()
+                .map(|row| (&row.id[..7], row.title.as_str(), row.kind))
+                .collect::<Vec<_>>(),
+            [
+                ("send:0:", "Search Google", "send"),
+                ("send:1:", "Send to ChatGPT", "send"),
+                ("send:2:", "Send to Claude", "send"),
+                ("send:3:", "Send to Spotlight", "send"),
+            ]
+        );
+        assert_eq!(
+            nothing[0].icons,
+            [IconRef::Favicon {
+                url: "https://www.google.com/".into()
+            }]
+        );
+        // Only macOS has Spotlight; the others keep their ids.
+        assert_eq!(ids(&elsewhere), ids(&nothing)[..3]);
+    }
+
+    #[test]
+    fn the_typed_text_is_handed_to_the_destination_chosen() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.settings("send_to:\n  - title: Wiki\n    url: https://wiki.example.com/?q={query}\n  - title: Spotlight\n    spotlight: true\n");
+        let mut mac = fixture.session(Os::Macos);
+        mac.reload_settings();
+        mac.reload();
+        let mut linux = fixture.session(Os::Linux);
+        linux.reload_settings();
+        linux.reload();
+
+        let shown = mac.search("nothing matches this");
+        let (wiki, spotlight_row) = (shown[0].id.clone(), shown[1].id.clone());
+
+        // Act
+        let web = mac.handover(&wiki, " a b ", None);
+        let spotlight = mac.handover(&spotlight_row, "決算", None);
+        let spotlight_elsewhere = linux.handover(&spotlight_row, "決算", None);
+        let gone = mac.handover("send:7:00000000", "x", None);
+        let not_one = mac.handover("wiki", "x", None);
+
+        // Assert
+        assert_eq!(
+            web,
+            Some(Ok(Handover::Launch(Action::Url {
+                url: "https://wiki.example.com/?q=a%20b".into()
+            })))
+        );
+        assert_eq!(spotlight, Some(Ok(Handover::Spotlight("決算".into()))));
+        assert!(matches!(spotlight_elsewhere, Some(Err(_))), "{spotlight_elsewhere:?}");
+        assert!(matches!(gone, Some(Err(_))), "{gone:?}");
+        assert_eq!(not_one, None);
+        // The settings change while the list is shown: the row no longer names what stands at its position.
+        fixture.settings("send_to:\n  - title: Elsewhere\n    url: https://elsewhere.example.com/?q={query}\n");
+        mac.reload_settings();
+        let stale = mac.handover(&wiki, "a private note", None);
+        assert_eq!(
+            stale,
+            Some(Err(
+                "The destinations changed since the list was shown; choose again".to_string()
+            ))
+        );
+        // With `send_to: []` nothing is offered.
+        fixture.settings("send_to: []\n");
+        mac.reload_settings();
+        assert!(mac.search("nothing matches this").is_empty());
+    }
+
+    #[test]
+    fn a_destination_whose_command_cannot_quote_the_text_is_warned_about() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.settings("send_to:\n  - title: Risky\n    run: echo \"$(printf %s {query})\"\n  - title: Fine\n    run: ~/bin/note {query}\n");
+        let mut session = fixture.session(Os::Macos);
+
+        // Act
+        session.reload_settings();
+        session.reload();
+
+        // Assert
+        let warnings = session.warnings();
+        // One for each kind of shell the command may meet.
+        assert!(!warnings.is_empty());
+        for warning in &warnings {
+            assert!(
+                warning.starts_with("settings.yaml: `send_to` \"Risky\": `{query}` is inside"),
+                "{warning}"
+            );
+        }
+        assert_eq!(session.problems(), Vec::<String>::new());
+    }
+
     // Windows has no file names with `:`.
     #[cfg(unix)]
     #[test]
@@ -1193,7 +1381,8 @@ mod tests {
 
         // Assert
         assert_eq!(ids(&session.search("")), ["on"]);
-        assert_eq!(ids(&session.search("off")), Vec::<&str>::new());
+        // Nothing matches, so only the places the text can be sent to are offered.
+        assert!(session.search("off").iter().all(|row| row.kind == "send"));
         assert_eq!(session.hotkeys(), [("on".to_string(), "ctrl+alt+cmd+o".to_string())]);
         assert_eq!(session.problems(), Vec::<String>::new());
     }

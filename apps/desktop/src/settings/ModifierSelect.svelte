@@ -15,10 +15,12 @@
     /** As `settings.yaml` writes it: `alt`, `shift+right-meta`. */
     value: string;
     os: Os;
+    /** No key at all is a choice too (a destination sent to only from the list). */
+    optional?: boolean;
     onchange: (value: string) => void;
   }
 
-  let { name, value, os, onchange }: Props = $props();
+  let { name, value, os, optional = false, onchange }: Props = $props();
 
   const chosen = $derived(parseModifiers(value) ?? noModifiers());
   const none = $derived(KEYS.every((key) => chosen[key] === null));
@@ -34,7 +36,9 @@
 </script>
 
 <fieldset class="flex flex-col gap-1">
-  <legend class="mb-1 text-sm font-medium text-zinc-200">Keys held with Enter</legend>
+  <legend class="mb-1 text-sm font-medium text-zinc-200">
+    Keys held with Enter{optional ? ' (optional)' : ''}
+  </legend>
   <div class="flex flex-wrap gap-3">
     {#each KEYS as key (key)}
       <label class="flex flex-col gap-1 text-xs text-zinc-400">
@@ -55,7 +59,9 @@
       </label>
     {/each}
   </div>
-  {#if none}
+  {#if none && optional}
+    <p class="text-xs text-zinc-500" data-annotate="{name}-modifier-none">No keys: chosen from the list only.</p>
+  {:else if none}
     <p class="text-xs text-amber-300" data-annotate="{name}-modifier-none">Choose at least one key.</p>
   {:else}
     <p class="text-xs text-zinc-500" data-annotate="{name}-modifier-summary">

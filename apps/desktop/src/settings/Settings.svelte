@@ -8,6 +8,7 @@
   import GeneralPane from './GeneralPane.svelte';
   import QuickChatPane from './QuickChatPane.svelte';
   import QuickTranslatePane from './QuickTranslatePane.svelte';
+  import SendToPane from './SendToPane.svelte';
   import { api } from './api';
   import { settings } from './state.svelte';
 
@@ -18,6 +19,7 @@
     { value: 'commands', label: 'Commands' },
     { value: 'translate', label: 'Quick translation' },
     { value: 'chat', label: 'Quick chat' },
+    { value: 'send', label: 'Send to' },
     { value: 'about', label: 'About' },
   ] as const;
   type Pane = (typeof panes)[number]['value'];
@@ -100,6 +102,9 @@
     </div>
     <div class="h-full overflow-y-auto" class:hidden={pane !== 'chat'}>
       <QuickChatPane />
+    </div>
+    <div class="h-full overflow-y-auto" class:hidden={pane !== 'send'}>
+      <SendToPane />
     </div>
     <div class="h-full" class:hidden={pane !== 'commands'}>
       <CommandsPane bind:this={commandsPane} {os} {reloadKey} {changedKey} />
