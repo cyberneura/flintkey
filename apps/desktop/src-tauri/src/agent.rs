@@ -46,9 +46,9 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 const STDERR_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Apple's command, by its full path: other tools are called `fm` too, and one of them could come first on the PATH.
-const FM: &str = "/usr/bin/fm";
+pub const FM: &str = "/usr/bin/fm";
 /// What `fm` exits with when Apple's terms have not been agreed to on this Mac.
-const FM_NOT_AGREED: i32 = 69;
+pub const FM_NOT_AGREED: i32 = 69;
 
 const EVENT_LINE: &str = "agent_event";
 const EVENT_CHUNK: &str = "agent_chunk";
@@ -888,6 +888,52 @@ fn agent_command(cwd: &Path, arguments: &[String], vars: &[(String, String)]) ->
             .envs(vars.iter().map(|(name, value)| (name, value)))
             .current_dir(cwd);
         command
+    }
+}
+
+/// A one-shot `codex exec` (quick translation), contained like the chat's isolated Codex: `exec_arguments` (starting
+/// `codex exec`) with the features that run things turned off, `notify` cleared and every MCP server Codex could
+/// load from `cwd` turned off by name, started with the `CODEX_HOME` whose config was read. Refused, like the chat,
+/// when a config cannot be read or a server cannot be named.
+pub fn isolated_codex_process(cwd: &Path, exec_arguments: &[String]) -> Result<flintkey_core::launch::Process, String> {
+    let home = codex_home();
+    // The chat's errors point at its own setting; quick translation has none like it.
+    let servers = codex_mcp_servers(&home.join("config.toml"), cwd).map_err(|error| {
+        error
+            .replace(
+                "set `quick_chat.inherit: true` to use your Codex settings",
+                "choose another `quick_translate.provider`",
+            )
+            .replace(
+                "fix it, or set `quick_chat.inherit: true`",
+                "fix it, or choose another `quick_translate.provider`",
+            )
+    })?;
+    let isolation = codex_arguments(false, &servers);
+    let arguments: Vec<String> = exec_arguments[..2]
+        .iter()
+        // After `codex app-server`: the options that isolate it, which `codex exec` takes too.
+        .chain(&isolation[2..])
+        .chain(&exec_arguments[2..])
+        .cloned()
+        .collect();
+    let vars = vec![("CODEX_HOME".to_string(), home.to_string_lossy().into_owned())];
+    Ok(cli_process(cwd, &arguments, &vars))
+}
+
+/// A CLI (`arguments[0]`) as a process to run to its end rather than talk to (quick translation): started the way
+/// the agents are, so it is found on the PATH the user's login shell has, with `vars` in its environment.
+pub fn cli_process(cwd: &Path, arguments: &[String], vars: &[(String, String)]) -> flintkey_core::launch::Process {
+    let command = agent_command(cwd, arguments, vars);
+    flintkey_core::launch::Process {
+        program: command.get_program().to_string_lossy().into_owned(),
+        args: command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect(),
+        cwd: Some(cwd.to_path_buf()),
+        // On Unix they are set by `env` after the login shell's startup files; elsewhere the process gets them.
+        env: if cfg!(unix) { Vec::new() } else { vars.to_vec() },
     }
 }
 
@@ -1907,6 +1953,43 @@ mod tests {
             assert!(after_stale_stop.is_ok());
             assert!(after_stop.is_err());
             agents.stop_all_and_wait();
+        }
+
+        #[test]
+        fn a_one_shot_codex_is_contained_like_the_chats() {
+            // Arrange
+            let dir = tempfile::tempdir().expect("temp dir");
+            let exec: Vec<String> = ["codex", "exec", "--sandbox", "read-only", "-"]
+                .map(String::from)
+                .to_vec();
+
+            // Act
+            let process = isolated_codex_process(dir.path(), &exec).expect("process");
+
+            // Assert: `codex exec`, then every switch the isolated chat gets, then the caller's own arguments.
+            let at = |argument: &str| {
+                process
+                    .args
+                    .iter()
+                    .position(|found| found == argument)
+                    .unwrap_or_else(|| panic!("{argument} is missing: {:?}", process.args))
+            };
+            let exec_at = at("exec");
+            assert_eq!(process.args[exec_at - 1], "codex");
+            for feature in CODEX_ISOLATED_FEATURES {
+                let feature_at = at(feature);
+                assert_eq!(process.args[feature_at - 1], "--disable", "{feature}");
+                assert!(exec_at < feature_at && feature_at < at("--sandbox"), "{feature}");
+            }
+            assert!(at("notify=[]") < at("--sandbox"));
+            assert_eq!(process.args.last().map(String::as_str), Some("-"));
+            // Set after the login shell's startup files, so they cannot point Codex at another config.
+            assert!(
+                process.args.iter().any(|argument| argument.starts_with("CODEX_HOME=")),
+                "{:?}",
+                process.args
+            );
+            assert_eq!(process.cwd.as_deref(), Some(dir.path()));
         }
 
         #[test]

@@ -14,12 +14,15 @@
 {#if settings.page}
   {@const page = settings.page}
   {@const translate = settings.form.quick_translate}
+  {@const translator = page.translators.find((item) => item.name === translate.provider)}
+  {@const keyRefused = !/^(op:\/\/|env:)/.test(translate.api_key.trim())}
   <div class="flex max-w-3xl flex-col gap-6">
     <div class="flex flex-col gap-2">
       <h1 class="text-lg font-semibold text-zinc-100">Quick translation</h1>
       <p class="text-sm text-zinc-400">
-        Hold a key and press Enter in the launcher to translate the typed text between two languages with Claude (the
-        Anthropic API).
+        Hold the keys and press Enter in the launcher to translate the typed text between two languages: with the
+        Anthropic API, with a CLI on this machine (Claude Code, Codex, or fm, the model on the Mac), or with a script
+        of your own.
       </p>
     </div>
 
@@ -87,26 +90,84 @@
         </div>
 
         <label class="flex flex-col gap-1">
-          <span class={label}>Model</span>
-          <input data-annotate="translate-model" class="{input} w-72 font-mono" bind:value={translate.model} />
+          <span class={label}>Translate with</span>
+          <select
+            data-annotate="translate-provider"
+            class="{input} w-72"
+            value={translate.provider}
+            onchange={(event) => settings.setTranslator(event.currentTarget.value)}
+          >
+            {#each page.translators as translator (translator.name)}
+              <option value={translator.name}>{translator.label}</option>
+            {/each}
+          </select>
+          {#if translator && !translator.available}
+            <span class="text-xs text-amber-300" data-annotate="translate-provider-unavailable">
+              {translator.label} is part of macOS 27 and later; it does not start on this system.
+            </span>
+          {:else if translate.provider === 'anthropic'}
+            <span class={hint}>The Anthropic API, with the API key below. The fastest of these.</span>
+          {:else if translate.provider === 'claude' || translate.provider === 'codex'}
+            <span class={hint}>
+              The CLI installed on this machine, with the account it is signed in to; no API key. It is started for
+              each translation, without tools and without your own CLI settings, so it takes a few seconds.
+            </span>
+          {:else if translate.provider === 'fm'}
+            <span class={hint}>
+              The model on this Mac (macOS 27 and later); nothing leaves the machine. The first use needs Apple's
+              terms agreed to once, with <code>sudo fm license</code> in a terminal.
+            </span>
+          {/if}
         </label>
 
-        <label class="flex flex-col gap-1">
-          <span class={label}>API key from</span>
-          <input
-            data-annotate="translate-api-key"
-            class="{input} w-full max-w-xl font-mono"
-            placeholder="op://Vault/Item/credential"
-            spellcheck="false"
-            autocomplete="off"
-            bind:value={translate.api_key}
-            onchange={(event) => (translate.api_key = event.currentTarget.value.trim())}
-          />
-          <span class={hint}>
-            Where the Anthropic API key is read from: a 1Password reference (<code>op://vault/item/field</code>) or
-            <code>env:NAME</code> for an environment variable. Do not type the key itself; it is refused.
-          </span>
-        </label>
+        <!-- The fields of the other translators keep what was typed; only what the chosen one uses is shown. -->
+        {#if translate.provider !== 'script'}
+          <label class="flex flex-col gap-1">
+            <span class={label}>Model</span>
+            <input data-annotate="translate-model" class="{input} w-72 font-mono" bind:value={translate.model} />
+          </label>
+        {/if}
+
+        <!-- Also while another translator is chosen and what is typed here is not a source: Save refuses a key
+             typed by mistake whatever the translator, so it must stay reachable to be cleared. -->
+        {#if translate.provider === 'anthropic' || (translate.api_key.trim() !== '' && keyRefused)}
+          <label class="flex flex-col gap-1">
+            <span class={label}>API key from</span>
+            <input
+              data-annotate="translate-api-key"
+              class="{input} w-full max-w-xl font-mono"
+              placeholder="op://Vault/Item/credential"
+              spellcheck="false"
+              autocomplete="off"
+              bind:value={translate.api_key}
+              onchange={(event) => (translate.api_key = event.currentTarget.value.trim())}
+            />
+            <span class={hint}>
+              Where the Anthropic API key is read from: a 1Password reference (<code>op://vault/item/field</code>) or
+              <code>env:NAME</code> for an environment variable. Do not type the key itself; it is refused.
+            </span>
+          </label>
+        {/if}
+
+        {#if translate.provider === 'script'}
+          <label class="flex flex-col gap-1">
+            <span class={label}>Command</span>
+            <textarea
+              data-annotate="translate-run"
+              class="{input} h-24 w-full max-w-xl font-mono"
+              placeholder="~/bin/translate"
+              spellcheck="false"
+              bind:value={translate.run}
+            ></textarea>
+            <span class={hint}>
+              Run by your shell like a script command. It reads the text from its standard input and prints the
+              translation. The two languages are in <code>FLINTKEY_FIRST_LANGUAGE</code> and
+              <code>FLINTKEY_SECOND_LANGUAGE</code>. It may print JSON instead, with <code>translation</code> and,
+              optionally, <code>source_language</code>, <code>target_language</code> and
+              <code>pronunciation</code>. It has 60 seconds.
+            </span>
+          </label>
+        {/if}
       {/if}
     {/if}
 

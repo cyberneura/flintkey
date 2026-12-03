@@ -4,7 +4,7 @@ use crate::chat::{self, Provider, QuickChat};
 use crate::diagnostic::Diagnostic;
 use crate::launch::TerminalApp;
 use crate::modifier::Modifiers;
-use crate::translate::{self, KeySource, QuickTranslate};
+use crate::translate::{self, KeySource, QuickTranslate, Translator};
 use serde::Deserialize;
 use serde_saphyr::Spanned;
 
@@ -92,8 +92,10 @@ struct RawQuickChat {
 struct RawQuickTranslate {
     modifier: Option<Spanned<String>>,
     languages: Option<Spanned<Vec<String>>>,
+    provider: Option<Spanned<String>>,
     model: Option<Spanned<String>>,
     api_key: Option<Spanned<String>>,
+    run: Option<Spanned<String>>,
 }
 
 #[derive(Deserialize)]
@@ -207,40 +209,65 @@ fn quick_translate(raw: Spanned<RawQuickTranslate>, problems: &mut Vec<Diagnosti
             pair
         }
     };
+    let provider = match section.provider {
+        None => Translator::unwritten(section.api_key.is_some()),
+        Some(name) => Translator::from_name(name.value.trim()).unwrap_or_else(|| {
+            let names: Vec<&str> = Translator::ALL.iter().map(|translator| translator.name()).collect();
+            problems.push(problem_at(
+                &name,
+                format!(
+                    "unknown provider `{}` (expected one of: {})",
+                    name.value,
+                    names.join(", ")
+                ),
+            ));
+            // One that needs no other key, so the unknown name is the only problem reported.
+            Translator::Claude
+        }),
+    };
     let model = match section.model {
-        None => translate::DEFAULT_MODEL.to_string(),
+        None => provider.default_model().to_string(),
         Some(model) if model.value.trim().is_empty() => {
             problems.push(problem_at(&model, "`model` must not be empty".to_string()));
             String::new()
         }
         Some(model) => model.value.trim().to_string(),
     };
+    // A key written for another provider is checked too: the key itself must never be in the file.
     let api_key = match section.api_key {
         None => {
-            problems.push(Diagnostic::at(
-                line,
-                column,
-                "`quick_translate` needs `api_key`: a 1Password reference (`op://vault/item/field`) or `env:NAME`"
-                    .to_string(),
-            ));
-            String::new()
+            if provider == Translator::Anthropic {
+                problems.push(Diagnostic::at(line, column, translate::NEEDS_API_KEY.to_string()));
+            }
+            None
         }
         Some(key) if KeySource::parse(&key.value).is_none() => {
             // Do not repeat the value: it may be the key itself.
-            problems.push(problem_at(
-                &key,
-                "`api_key` must be a 1Password reference (`op://vault/item/field`) or `env:NAME`, not the key itself"
-                    .to_string(),
-            ));
-            String::new()
+            problems.push(problem_at(&key, format!("`api_key` {}", translate::API_KEY_FORMAT)));
+            None
         }
-        Some(key) => key.value,
+        Some(key) => Some(key.value),
+    };
+    let run = match section.run {
+        None => {
+            if provider == Translator::Script {
+                problems.push(Diagnostic::at(line, column, translate::NEEDS_RUN.to_string()));
+            }
+            None
+        }
+        Some(run) if run.value.trim().is_empty() => {
+            problems.push(problem_at(&run, "`run` must not be empty".to_string()));
+            None
+        }
+        Some(run) => Some(run.value),
     };
     (problems.len() == before).then(|| QuickTranslate {
         modifier,
         languages: languages.expect("checked above"),
+        provider,
         model,
         api_key,
+        run,
     })
 }
 
@@ -468,8 +495,10 @@ mod tests {
             Some(QuickTranslate {
                 modifier: translate::DEFAULT_MODIFIER,
                 languages: ["ja".into(), "en".into()],
+                provider: Translator::Anthropic,
                 model: translate::DEFAULT_MODEL.into(),
-                api_key: "op://Private/Example/credential".into(),
+                api_key: Some("op://Private/Example/credential".into()),
+                run: None,
             })
         );
     }
@@ -486,7 +515,7 @@ mod tests {
         assert_eq!(found.modifier, Modifiers::parse("meta").unwrap());
         assert_eq!(found.languages, ["en".to_string(), "fr".to_string()]);
         assert_eq!(found.model, "claude-sonnet-5-5");
-        assert_eq!(found.api_key, "env:ANTHROPIC_API_KEY");
+        assert_eq!(found.api_key.as_deref(), Some("env:ANTHROPIC_API_KEY"));
     }
 
     #[test]
@@ -512,10 +541,87 @@ mod tests {
     }
 
     #[test]
-    fn quick_translate_without_a_key_is_reported() {
-        let problems = parse_settings("quick_translate:\n  modifier: alt\n").unwrap_err();
-        assert_eq!(problems.len(), 1);
-        assert!(problems[0].to_string().contains("needs `api_key`"));
+    fn the_translator_follows_provider_and_without_it_whether_a_key_is_written() {
+        // Arrange
+        let translator = |section: &str| {
+            let settings = parse_settings(&format!("quick_translate:\n{section}")).unwrap();
+            let translate = settings.quick_translate.unwrap();
+            (translate.provider, translate.model)
+        };
+
+        // Act / Assert: no key is needed unless the API is asked for.
+        assert_eq!(
+            translator("  modifier: alt\n"),
+            (Translator::Claude, "claude-haiku-5-5".into())
+        );
+        assert_eq!(
+            translator("  api_key: env:KEY\n"),
+            (Translator::Anthropic, "claude-haiku-5-5".into())
+        );
+        assert_eq!(
+            translator("  provider: codex\n"),
+            (Translator::Codex, "gpt-6.2-sol".into())
+        );
+        assert_eq!(translator("  provider: fm\n"), (Translator::Fm, "system".into()));
+        assert_eq!(
+            translator("  provider: script\n  run: ~/bin/translate\n"),
+            (Translator::Script, String::new())
+        );
+        // A key kept in the file while another provider is chosen does not bring the API back.
+        assert_eq!(
+            translator("  provider: claude\n  api_key: env:KEY\n  model: claude-sonnet-5-5\n"),
+            (Translator::Claude, "claude-sonnet-5-5".into())
+        );
+        assert_eq!(
+            parse_settings("quick_translate: {}\n")
+                .unwrap()
+                .quick_translate
+                .unwrap()
+                .provider,
+            Translator::Claude
+        );
+    }
+
+    #[test]
+    fn what_a_translator_needs_and_a_key_written_out_are_reported() {
+        // Arrange
+        let problems = |section: &str| -> Vec<String> {
+            parse_settings(&format!("quick_translate:\n{section}"))
+                .unwrap_err()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        };
+
+        // Act / Assert
+        assert_eq!(
+            problems("  provider: anthropic\n"),
+            [
+                "line 2, column 3: `quick_translate` with `provider: anthropic` needs `api_key`: a 1Password reference (`op://vault/item/field`) or `env:NAME`"
+            ]
+        );
+        assert_eq!(
+            problems("  provider: script\n"),
+            [
+                "line 2, column 3: `quick_translate` with `provider: script` needs `run`: the shell command that translates"
+            ]
+        );
+        assert_eq!(
+            problems("  provider: script\n  run: ' '\n"),
+            ["line 3, column 8: `run` must not be empty"]
+        );
+        assert_eq!(
+            problems("  provider: google\n"),
+            ["line 2, column 13: unknown provider `google` (expected one of: anthropic, claude, codex, fm, script)"]
+        );
+        // The key itself is refused whatever the provider, and never repeated.
+        let written_out = problems("  provider: claude\n  api_key: sk-secret-value\n");
+        assert_eq!(
+            written_out,
+            [
+                "line 3, column 12: `api_key` must be a 1Password reference (`op://vault/item/field`) or `env:NAME`, not the key itself"
+            ]
+        );
     }
 
     #[test]

@@ -15,6 +15,12 @@ function pageOf(form: SettingsForm, source = 'hotkey: alt+space\n'): SettingsPag
       { name: 'codex', label: 'Codex', default_model: 'codex-default', agent: true, available: true },
       { name: 'fm', label: 'Apple Foundation Models', default_model: 'system', agent: false, available: true },
     ],
+    translators: [
+      { name: 'anthropic', label: 'Anthropic API', default_model: 'api-default', available: true },
+      { name: 'claude', label: 'Claude Code', default_model: 'api-default', available: true },
+      { name: 'codex', label: 'Codex', default_model: 'codex-default', available: true },
+      { name: 'script', label: 'Shell script', default_model: '', available: true },
+    ],
     languages: [],
     chat_directory: '/state/chat',
   };
@@ -188,6 +194,26 @@ describe('SettingsState', () => {
     expect(overlapping('alt', 'alt+shift')).toBe(false);
     // Nothing chosen yet for one of them: the save says so; there is no overlap to warn about.
     expect(overlapping('', 'meta')).toBe(false);
+  });
+
+  it("moves the translation model with the translator unless it was chosen, and a script has none", async () => {
+    // Arrange
+    const { settings } = setup();
+    await settings.load();
+    const translate = settings.form.quick_translate;
+    translate.model = 'api-default';
+
+    // Act / Assert: at the default, it follows; a script has no model; coming back takes the default again.
+    settings.setTranslator('codex');
+    expect([translate.provider, translate.model]).toEqual(['codex', 'codex-default']);
+    settings.setTranslator('script');
+    expect([translate.provider, translate.model]).toEqual(['script', '']);
+    settings.setTranslator('claude');
+    expect([translate.provider, translate.model]).toEqual(['claude', 'api-default']);
+    // A model the user chose stays, whatever the translator.
+    translate.model = 'my-model';
+    settings.setTranslator('codex');
+    expect([translate.provider, translate.model]).toEqual(['codex', 'my-model']);
   });
 
   it("moves a model at its agent's default to the new agent's default, and leaves a chosen model alone", async () => {

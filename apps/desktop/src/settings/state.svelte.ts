@@ -130,6 +130,20 @@ export class SettingsState {
   }
 
   /**
+   * Chooses what quick translation translates with. A model left at its translator's default follows the
+   * translator, as it does in the file when `model` is not written; a script has none.
+   */
+  setTranslator(name: string) {
+    const translate = this.form.quick_translate;
+    const defaultOf = (translator: string) =>
+      this.page?.translators.find((item) => item.name === translator)?.default_model;
+    if (translate.model.trim() === '' || translate.model.trim() === defaultOf(translate.provider)) {
+      translate.model = defaultOf(name) ?? translate.model;
+    }
+    translate.provider = name;
+  }
+
+  /**
    * Chooses the agent of quick chat. A model left at its agent's default follows the agent, as it does in the file
    * when `model` is not written.
    */

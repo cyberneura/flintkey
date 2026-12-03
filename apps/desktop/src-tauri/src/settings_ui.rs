@@ -44,6 +44,8 @@ pub struct SettingsPage {
     os: &'static str,
     /// The CLIs quick chat can run.
     providers: Vec<ProviderChoice>,
+    /// What quick translation can translate with.
+    translators: Vec<TranslatorChoice>,
     /// Language codes quick translation shows by name, as `(code, name)`. Other languages can be typed.
     languages: &'static [(&'static str, &'static str)],
     /// Where quick chat runs when `quick_chat.directory` is not written.
@@ -58,6 +60,16 @@ struct ProviderChoice {
     default_model: &'static str,
     /// Whether it runs commands and reads files, so the folder and `inherit` mean something for it.
     agent: bool,
+    /// Whether this OS has it.
+    available: bool,
+}
+
+#[derive(Serialize)]
+struct TranslatorChoice {
+    name: &'static str,
+    label: &'static str,
+    /// The model the file takes for this translator when `quick_translate.model` is not written. Empty: it has none.
+    default_model: &'static str,
     /// Whether this OS has it.
     available: bool,
 }
@@ -105,6 +117,15 @@ fn settings_page_of(state: &AppState) -> SettingsPage {
                 default_model: provider.default_model(),
                 agent: provider.is_agent(),
                 available: provider.runs_on(session.os()),
+            })
+            .collect(),
+        translators: translate::Translator::ALL
+            .into_iter()
+            .map(|translator| TranslatorChoice {
+                name: translator.name(),
+                label: translator.label(),
+                default_model: translator.default_model(),
+                available: translator.runs_on(session.os()),
             })
             .collect(),
         languages: translate::LANGUAGES,

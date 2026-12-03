@@ -705,7 +705,9 @@ mod tests {
                 modifier: crate::translate::DEFAULT_MODIFIER,
                 languages: ["ja".into(), "en".into()],
                 model: crate::translate::DEFAULT_MODEL.into(),
-                api_key: "op://Private/Example/credential".into(),
+                provider: crate::translate::Translator::Anthropic,
+                api_key: Some("op://Private/Example/credential".into()),
+                run: None,
             }),
             ..Settings::default()
         };
@@ -774,7 +776,9 @@ quick_chat:
             modifier: crate::translate::DEFAULT_MODIFIER,
             languages: ["ja".into(), "en".into()],
             model: crate::translate::DEFAULT_MODEL.into(),
-            api_key: "env:EXAMPLE_KEY".into(),
+            provider: crate::translate::Translator::Anthropic,
+            api_key: Some("env:EXAMPLE_KEY".into()),
+            run: None,
         });
 
         // Act
@@ -788,6 +792,7 @@ quick_translate:
   languages:
     - ja
     - en
+  provider: anthropic
   model: claude-haiku-5-5
   api_key: env:EXAMPLE_KEY
 ";
@@ -848,6 +853,40 @@ quick_translate:
             store.read_settings_source().unwrap(),
             HAND_WRITTEN_SETTINGS.replace("directory: ~/notes", "directory: ~/work")
         );
+    }
+
+    #[test]
+    fn a_translation_section_written_before_provider_existed_gains_it_only_when_the_translator_changes() {
+        // Arrange: the API, by its key alone.
+        let (_dir, store) = store();
+        let written = "quick_translate:\n  # my key\n  api_key: env:EXAMPLE_KEY   # set in the shell\n";
+        write(&store, "settings.yaml", written);
+        let mut settings = store.load_settings().unwrap().unwrap();
+
+        // Act: another model, then another translator.
+        settings.quick_translate.as_mut().unwrap().model = "claude-sonnet-5-5".into();
+        store.save_settings(&settings).unwrap();
+        let after_model = store.read_settings_source().unwrap();
+        let translate = settings.quick_translate.as_mut().unwrap();
+        translate.provider = crate::translate::Translator::Script;
+        translate.model = String::new();
+        translate.run = Some("~/bin/translate".into());
+        store.save_settings(&settings).unwrap();
+        let after_provider = store.read_settings_source().unwrap();
+
+        // Assert: the key and its comments stay; `provider` appears only with the second save, and `model` goes.
+        assert_eq!(
+            after_model,
+            "quick_translate:\n  # my key\n  api_key: env:EXAMPLE_KEY   # set in the shell\n  model: claude-sonnet-5-5\n"
+        );
+        assert!(
+            after_provider.contains("  # my key\n  api_key: env:EXAMPLE_KEY   # set in the shell\n"),
+            "{after_provider}"
+        );
+        assert!(after_provider.contains("  provider: script\n"), "{after_provider}");
+        assert!(after_provider.contains("  run: ~/bin/translate\n"), "{after_provider}");
+        assert!(!after_provider.contains("model"), "{after_provider}");
+        assert_eq!(store.load_settings().unwrap(), Ok(settings));
     }
 
     #[test]

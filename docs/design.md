@@ -15,7 +15,7 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | Built-in system commands (macOS) | Implemented |
 | Built-in commands for Flintkey itself (settings, adding a command, the configuration folder) | Implemented (not checked on a real machine) |
 | Calculator in the launcher (`1+2*3`, `sqrt(2)`) | Implemented |
-| Quick translation (`quick_translate`, modifier keys + Enter) | Implemented (not checked on a real machine) |
+| Quick translation (`quick_translate`, modifier keys + Enter; the Anthropic API, Claude Code, Codex, fm or a script) | Implemented (not checked on a real machine; each translator was run for real from the tests) |
 | Quick chat (`quick_chat`, modifier keys + Enter opens a chat with Claude Code, Codex or fm) | Implemented (not checked on a real machine; `fm respond` itself was run for real) |
 | Several modifier keys, and the left or right key of a pair, for the quick features | Implemented (not checked on a real machine: the page was driven with synthetic key events in Chromium, not WebKit) |
 | Migration from Alfred (`import-alfred` in the CLI) | Implemented |
@@ -515,7 +515,7 @@ terminal:
 quick_translate:
   modifier: alt
   languages: [ja, en]
-  api_key: op://Private/Anthropic/credential
+  provider: claude
 quick_chat:
   modifier: meta
   provider: claude
@@ -531,8 +531,10 @@ quick_chat:
 | `quick_translate` | absent (off) | Turns on [quick translation](#quick-translation) |
 | `quick_translate.modifier` | `alt` | The keys held with Enter (see [Modifier keys of the quick features](#modifier-keys-of-the-quick-features)): `alt`, `shift+meta`, `right-alt` |
 | `quick_translate.languages` | `[ja, en]` | Two different languages (`[ja, Japanese]` is the same one twice), as codes (`ja`, `en`, `zh`, `ko`, `fr`, `de`, `es`, … shown by name) or names |
-| `quick_translate.model` | `claude-haiku-5-5` | The Anthropic model |
-| `quick_translate.api_key` | required | Where the Anthropic API key comes from: a 1Password reference (`op://vault/item/field`; fewer parts are refused) or `env:NAME`. The key itself is refused (the folder is meant to be shared with Git) and is never repeated in an error |
+| `quick_translate.provider` | `anthropic` with `api_key`, `claude` without | What translates: `anthropic` (the Anthropic API), `claude` (Claude Code), `codex` (Codex), `fm` (Apple Foundation Models; macOS 27 and later) or `script` (the command in `run`) |
+| `quick_translate.model` | `claude-haiku-5-5` (anthropic, claude) / `gpt-6.2-sol` (codex) / `system` (fm) | The model, as the provider names it; not empty. A script has none |
+| `quick_translate.api_key` | none; `anthropic` needs it | Where the Anthropic API key comes from: a 1Password reference (`op://vault/item/field`; fewer parts are refused) or `env:NAME`. The key itself is refused whatever the provider (the folder is meant to be shared with Git) and is never repeated in an error |
+| `quick_translate.run` | none; `script` needs it | The shell command that translates, run like a `type: script` command |
 
 | `quick_chat` | absent (off) | Turns on [quick chat](#quick-chat). `quick_chat: {}` turns it on with the defaults |
 | `quick_chat.modifier` | `meta` | The keys held with Enter, written like `quick_translate.modifier`. The two must not overlap when both are on |
@@ -818,26 +820,66 @@ With `quick_translate` in `settings.yaml`, the launcher translates what is typed
 - While the modifier keys are held and something is typed, a line below the input says what they do with Enter:
   `⌥↵ Quick translate (Japanese → English)` (`right ⌥↵` when a side is named). The direction there is a guess from the letters used (kana and kanji,
   Hangul, Latin…); `Japanese ⇄ English` when it cannot tell.
-- The modifier + Enter sends the text to the Anthropic Messages API. The model detects the language: text in the
-  first language is translated into the second, anything else into the first. Structured output
-  (`output_config.format` with a JSON schema; forced tool use is refused by some models) makes the answer the
-  detected and target languages, the translation, and the IPA of the English side when either side is English.
+- The modifier keys + Enter send the text to the translator `provider` names (see below). The model detects the
+  language: text in the first language is translated into the second, anything else into the first. Every model
+  gets the same instructions and the same JSON schema, which makes the answer the detected and target languages,
+  the translation, and the IPA of the English side when either side is English.
 - The answer is shown below the input, with the pronunciation. Enter copies the translation (as the calculator
   does) and hides the window; Speak reads it aloud (`say` with a voice for the language on macOS; System.Speech on
   Windows, with an installed voice of the language's culture when there is one; no button on Linux); the modifier + Enter again translates again (a held-down repeat is ignored, and does not reach Enter either). Typing
   hides the answer; it comes back if the text is the same again. When the settings change while the window is open,
   a shown answer goes away.
-- The request is made with curl. The URL, headers (with the API key) and body go through curl's standard input
+- `provider: anthropic` asks the Anthropic Messages API (`output_config.format` with the schema; forced tool use
+  is refused by some models). The request is made with curl. The URL, headers (with the API key) and body go through curl's standard input
   (`--config -`), so the key is not in the process list or on disk; with `env:NAME`, that variable is also removed
   from curl's environment. A 1Password reference is resolved for each translation, like a command's secrets, and
   the key is not kept. 1Password's prompt takes the focus, which hides the launcher; when the answer arrives and the
   launcher is hidden, it comes back with the text and the answer (the request is kept in the app, not the page). Only the latest request does this, and not after the user closed
   the window (Esc, the launcher hotkey, running a row, copying): every hide except one caused by losing the focus
   cancels it.
-- Text over 2000 characters is not sent; the answer may use up to 8192 tokens (an answer cut off there is reported
-  as too long); curl gives up after 30 seconds.
+- Text over 2000 characters is not sent; the API's answer may use up to 8192 tokens (an answer cut off there is
+  reported as too long); curl gives up after 30 seconds.
 - Copying sets `LC_CTYPE=UTF-8` for `pbcopy` (an app started from the Dock may have no locale), and gives `clip`
   UTF-16 with a byte order mark, so non-ASCII text is copied intact.
+
+The other translators are programs on this machine, started once for each translation with the text on their
+standard input (never in an argument) and stopped after 60 seconds (`help::run`; with everything they started on
+macOS and Linux, the program alone on Windows). They need no API key. Claude Code and Codex are found the way the quick chat finds them (through the
+login shell) and run in a folder of the app's own (`translate` in the state folder), so no project of the user's is
+in reach. Without `provider`, a section with `api_key` uses the API, as it did before `provider` existed, and one
+without uses Claude Code.
+
+- `provider: claude`: `claude -p --output-format json --json-schema <schema> --system-prompt <instructions>`, with
+  no tools at all (`--tools ""`), none of the user's own, project or local settings, MCP servers, skills or commands
+  (`--setting-sources ""`, `--strict-mcp-config`, `--disable-slash-commands`) and no saved session. Settings an
+  organization manages for the machine cannot be skipped; hooks set there still run. The answer is the
+  `structured_output` of what it prints. It uses the account Claude Code is signed in to. About 6 seconds for a
+  sentence on the machine it was tried on.
+- `provider: codex`: `codex exec --sandbox read-only --ephemeral --ignore-rules --output-schema <file>
+  --output-last-message <file> -`, contained exactly like the isolated Codex of quick chat
+  (`agent::isolated_codex_process`): the features that run commands, hooks, plugins, app connectors, browser and
+  computer use and sub-agents are turned off (`--disable …`), `notify` is cleared, every MCP server its config or a
+  project config above the work folder names is turned off by name, and `CODEX_HOME` is the folder whose config was
+  read. The read-only sandbox alone would leave it able to run commands that read any file, so text to translate
+  that carries instructions could make it send a file's content to the model. A config that cannot be read refuses
+  the translation. Codex takes one prompt, so the instructions and the text go in together, the text last and
+  marked off. The schema and the answer are files in a folder made for the translation and removed after it; a
+  folder an earlier run left behind (the app was quit meanwhile) is removed before the next one. About 10 seconds,
+  and many more tokens than the others (the agent's own prompt comes along).
+- `provider: fm`: `/usr/bin/fm respond --no-stream --schema <schema> --instructions <instructions>`. fm refuses a
+  schema without `title` and `x-order`, so it gets those too. Nothing leaves the machine. The model is small: it
+  names languages by code (shown by name all the same) and its pronunciation is unreliable. As with quick chat,
+  Apple's terms must be agreed to once (`sudo fm license`).
+- `provider: script`: `run` is started like a `type: script` command (the login shell on macOS and Linux,
+  PowerShell on Windows), with the two languages by name in `FLINTKEY_FIRST_LANGUAGE` and
+  `FLINTKEY_SECOND_LANGUAGE`. What it prints is the translation; when that is a JSON object with `translation`
+  (and optionally `source_language`, `target_language`, `pronunciation`), it is read as the whole answer. A script
+  that prints plain text names no languages, so the line that shows them is left out. A script that fails shows
+  the first line it wrote to standard error. The text is UTF-8 both ways; on Windows a PowerShell script has to
+  set its console encodings to read and write it (not checked on a real machine).
+- These programs inherit the app's environment, like any command the launcher runs.
+- A translator that is not installed, not signed in, or answers in another shape shows a one-line reason below
+  the input.
 
 ## Quick chat
 
@@ -1047,7 +1089,8 @@ it inline before any stylesheet loads.
 ### Quick translation, Quick chat
 
 A pane for each quick feature: a switch, and under it the keys of `quick_translate` (the keys held with Enter,
-languages, model and the source of the API key) or `quick_chat` (the keys held with Enter, AI, model, folder and
+languages, what to translate with, and, as that needs them, the model, the source of the API key or the script's
+command) or `quick_chat` (the keys held with Enter, AI, model, folder and
 `inherit`).
 
 - The keys held with Enter are chosen with one menu per modifier key: not held, either side, left or right. A line
@@ -1066,14 +1109,18 @@ languages, model and the source of the API key) or `quick_chat` (the keys held w
   saved only while it is on.
 - The same rules as the file apply and every problem is listed at once. The source of the API key is a reference
   (`op://vault/item/field`, `env:NAME`); a key typed there is refused and not repeated.
-- Choosing another AI moves a model that was at its AI's default to the new one's default.
+- Choosing another AI, or another translator, moves a model that was at the old one's default to the new one's
+  default.
+- The API key's source and the script's command stay in the file when another translator is chosen, so coming back
+  finds them. A key typed where its source belongs is refused whatever the translator, and its field stays shown
+  until it is cleared.
 
 ### About
 
 The app's icon and name, the two lines below, a one-line description, and the repository (opened in the browser):
 
 ```
-Version 0.20.0
+Version 0.21.0
 (2026-12-03 10:20 JST)
 ```
 

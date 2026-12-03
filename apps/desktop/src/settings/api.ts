@@ -6,9 +6,14 @@ export interface QuickTranslateForm {
   enabled: boolean;
   modifier: string;
   languages: [string, string];
+  /** `anthropic` / `claude` / `codex` / `fm` / `script`. */
+  provider: string;
+  /** Empty for a script, which has none. */
   model: string;
-  /** Where the API key comes from (`op://…` or `env:NAME`), never the key. */
+  /** Where the API key comes from (`op://…` or `env:NAME`), never the key. Empty: none; only `anthropic` needs one. */
   api_key: string;
+  /** The shell command of `script`. Empty: none. */
+  run: string;
 }
 
 /** `quick_chat`. The fields are kept while it is off, and saved only while it is on. */
@@ -50,6 +55,15 @@ export interface SettingsRequest {
   new_command: string | null;
 }
 
+export interface TranslatorChoice {
+  name: string;
+  label: string;
+  /** The model the file takes for this translator when `quick_translate.model` is not written. Empty: it has none. */
+  default_model: string;
+  /** Whether this OS has it. */
+  available: boolean;
+}
+
 export interface SettingsPage {
   form: SettingsForm;
   source: string;
@@ -58,6 +72,7 @@ export interface SettingsPage {
   os: Os;
   readable: boolean;
   providers: ProviderChoice[];
+  translators: TranslatorChoice[];
   /** Language codes shown by name, as `[code, name]`. */
   languages: [string, string][];
   /** Where quick chat runs when no folder is set. */
@@ -70,7 +85,15 @@ export const emptySettings = (): SettingsForm => ({
   display: 'cursor',
   opacity: 95,
   terminal: null,
-  quick_translate: { enabled: false, modifier: 'alt', languages: ['', ''], model: '', api_key: '' },
+  quick_translate: {
+    enabled: false,
+    modifier: 'alt',
+    languages: ['', ''],
+    provider: 'claude',
+    model: '',
+    api_key: '',
+    run: '',
+  },
   quick_chat: { enabled: false, modifier: 'meta', provider: 'claude', model: '', directory: '', inherit: false },
 });
 

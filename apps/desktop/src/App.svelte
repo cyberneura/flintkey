@@ -492,7 +492,12 @@
       >
         {#if shownTranslation?.result}
           {@const result = shownTranslation.result}
-          <p class="text-xs text-zinc-500">{result.source_language} → {result.target_language}</p>
+          <!-- A script that prints only the translation names no languages. -->
+          {#if result.source_language || result.target_language}
+            <p class="text-xs text-zinc-500" data-annotate="translation-languages">
+              {result.source_language} → {result.target_language}
+            </p>
+          {/if}
           <p class="mt-1 text-lg whitespace-pre-wrap text-zinc-100">{result.translation}</p>
           {#if result.pronunciation}
             <p class="mt-1 font-mono text-zinc-400">/{result.pronunciation}/</p>

@@ -7,7 +7,7 @@ use flintkey_core::chat::{self, Provider, QuickChat};
 use flintkey_core::launch::TerminalApp;
 use flintkey_core::modifier::Modifiers;
 use flintkey_core::settings::{self, Display, Settings};
-use flintkey_core::translate::{self, KeySource, QuickTranslate};
+use flintkey_core::translate::{self, KeySource, QuickTranslate, Translator};
 use flintkey_core::{Action, Command, Os, Param};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,9 +34,14 @@ pub struct QuickTranslateForm {
     /// The keys held with Enter, as the file writes them (`alt`, `shift+right-meta`).
     pub modifier: String,
     pub languages: [String; 2],
+    /// `anthropic` / `claude` / `codex` / `fm` / `script`.
+    pub provider: String,
+    /// Empty for a script, which has none.
     pub model: String,
-    /// Where the API key comes from (`op://…` or `env:NAME`).
+    /// Where the API key comes from (`op://…` or `env:NAME`). Empty means none; only `anthropic` needs one.
     pub api_key: String,
+    /// The shell command of `script`. Empty means none.
+    pub run: String,
 }
 
 /// `quick_chat`. Its fields are kept while it is off, like [`QuickTranslateForm`]'s.
@@ -61,8 +66,10 @@ impl fmt::Debug for QuickTranslateForm {
             .field("enabled", &self.enabled)
             .field("modifier", &self.modifier)
             .field("languages", &self.languages)
+            .field("provider", &self.provider)
             .field("model", &self.model)
             .field("api_key", &"<hidden>")
+            .field("run", &self.run)
             .finish()
     }
 }
@@ -74,8 +81,10 @@ impl Default for QuickTranslateForm {
             enabled: false,
             modifier: translate::DEFAULT_MODIFIER.name(),
             languages: translate::DEFAULT_LANGUAGES.map(str::to_string),
-            model: translate::DEFAULT_MODEL.to_string(),
+            provider: Translator::unwritten(false).name().to_string(),
+            model: Translator::unwritten(false).default_model().to_string(),
             api_key: String::new(),
+            run: String::new(),
         }
     }
 }
@@ -122,8 +131,10 @@ impl QuickTranslateForm {
                 enabled: true,
                 modifier: settings.modifier.name(),
                 languages: settings.languages.clone(),
+                provider: settings.provider.name().to_string(),
                 model: settings.model.clone(),
-                api_key: settings.api_key.clone(),
+                api_key: settings.api_key.clone().unwrap_or_default(),
+                run: settings.run.clone().unwrap_or_default(),
             },
         }
     }
@@ -138,20 +149,49 @@ impl QuickTranslateForm {
         if languages.is_none() {
             problems.push("`quick_translate.languages` must be two different languages".into());
         }
-        let model = model_named(&self.model, "quick_translate.model", problems);
-        let api_key = KeySource::parse(&self.api_key).map(|_| self.api_key.clone());
-        if api_key.is_none() {
-            // The value is not repeated: it may be the key itself.
-            problems.push(
-                "`quick_translate.api_key` must be a 1Password reference (`op://vault/item/field`) or `env:NAME`, not the key itself"
-                    .into(),
-            );
+        let provider = Translator::from_name(self.provider.trim());
+        if provider.is_none() {
+            problems.push(format!(
+                "`quick_translate.provider`: unknown provider `{}`",
+                self.provider
+            ));
         }
+        // A script has no model; what the field still holds from another provider is not asked for.
+        let model = if provider == Some(Translator::Script) {
+            Some(self.model.trim().to_string())
+        } else {
+            model_named(&self.model, "quick_translate.model", problems)
+        };
+        // A source typed for another provider is kept, and checked: the key itself must never reach the file.
+        // As typed when it is a source: a file whose source has spaces around it is not rewritten for that.
+        let api_key = if self.api_key.trim().is_empty() {
+            ""
+        } else {
+            self.api_key.as_str()
+        };
+        let key_usable = api_key.is_empty() || KeySource::parse(api_key).is_some();
+        if !key_usable {
+            // The value is not repeated: it may be the key itself.
+            problems.push(format!("`quick_translate.api_key` {}", translate::API_KEY_FORMAT));
+        } else if api_key.is_empty() && provider == Some(Translator::Anthropic) {
+            problems.push(translate::NEEDS_API_KEY.to_string());
+        }
+        let has_run = !self.run.trim().is_empty();
+        if !has_run && provider == Some(Translator::Script) {
+            problems.push(translate::NEEDS_RUN.to_string());
+        }
+        let provider = provider?;
+        let complete = key_usable
+            && (provider != Translator::Anthropic || !api_key.is_empty())
+            && (provider != Translator::Script || has_run);
+        complete.then_some(())?;
         Some(QuickTranslate {
             modifier: modifier?,
             languages: languages?,
+            provider,
             model: model?,
-            api_key: api_key?,
+            api_key: (!api_key.is_empty()).then(|| api_key.to_string()),
+            run: has_run.then(|| self.run.clone()),
         })
     }
 }
@@ -565,6 +605,7 @@ mod tests {
     fn translate_on() -> QuickTranslateForm {
         QuickTranslateForm {
             enabled: true,
+            provider: "anthropic".into(),
             api_key: "env:EXAMPLE_KEY".into(),
             ..QuickTranslateForm::default()
         }
@@ -583,6 +624,11 @@ mod tests {
         let sources = [
             "quick_translate:\n  modifier: cmd\n  languages: [en, French]\n  model: example-model\n  api_key: op://Private/Example/credential\nquick_chat:\n  modifier: ctrl\n  provider: codex\n  model: example-chat-model\n  directory: ~/notes\n  inherit: true\n",
             "quick_translate:\n  api_key: env:EXAMPLE_KEY\nquick_chat: {}\n",
+            "quick_translate: {}\n",
+            "quick_translate:\n  provider: codex\n  api_key: env:EXAMPLE_KEY\n",
+            "quick_translate:\n  provider: fm\n",
+            "quick_translate:\n  provider: script\n  run: ~/bin/translate\n",
+            "quick_translate:\n  provider: script\n  model: kept-as-written\n  run: |\n    tr a-z A-Z\n",
             "quick_chat:\n  provider: codex\n",
             "hotkey: alt+space\n",
         ];
@@ -606,8 +652,10 @@ mod tests {
                 enabled: false,
                 modifier: "fn".into(),
                 languages: ["ja".into(), "ja".into()],
+                provider: "other".into(),
                 model: String::new(),
-                api_key: String::new(),
+                api_key: "sk-secret-value".into(),
+                run: String::new(),
             },
             quick_chat: QuickChatForm {
                 enabled: false,
@@ -660,8 +708,10 @@ mod tests {
             Some(QuickTranslate {
                 modifier: translate::DEFAULT_MODIFIER,
                 languages: ["en".into(), "fr".into()],
+                provider: Translator::Anthropic,
                 model: "example-model".into(),
-                api_key: "env:EXAMPLE_KEY".into(),
+                api_key: Some("env:EXAMPLE_KEY".into()),
+                run: None,
             })
         );
         assert_eq!(
@@ -685,8 +735,10 @@ mod tests {
                 enabled: true,
                 modifier: "fn".into(),
                 languages: ["ja".into(), "Japanese".into()],
+                provider: "anthropic".into(),
                 model: " ".into(),
                 api_key: "sk-secret-value".into(),
+                run: String::new(),
             },
             quick_chat: QuickChatForm {
                 enabled: true,
@@ -717,6 +769,64 @@ mod tests {
             ]
         );
         assert!(!format!("{form:?}").contains("sk-secret-value"));
+    }
+
+    #[test]
+    fn only_the_api_needs_a_key_and_only_a_script_needs_a_command() {
+        // Arrange
+        let with = |provider: &str, api_key: &str, run: &str| SettingsForm {
+            quick_translate: QuickTranslateForm {
+                enabled: true,
+                provider: provider.into(),
+                api_key: api_key.into(),
+                run: run.into(),
+                ..QuickTranslateForm::default()
+            },
+            ..plain_form()
+        };
+        let saved = |form: SettingsForm| form.to_settings().unwrap().quick_translate.unwrap();
+
+        // Act
+        let claude = saved(with("claude", "", ""));
+        let key_kept = saved(with("codex", "env:EXAMPLE_KEY", ""));
+        let script = saved(SettingsForm {
+            quick_translate: QuickTranslateForm {
+                // Left in the field from the provider chosen before.
+                model: String::new(),
+                ..with("script", "", "~/bin/translate --to en").quick_translate
+            },
+            ..plain_form()
+        });
+        let api_without_key = with("anthropic", "", "").to_settings();
+        let script_without_command = with("script", "", "  ").to_settings();
+        let key_written_out = with("fm", "sk-secret-value", "").to_settings();
+        let unknown = with("google", "", "").to_settings();
+
+        // Assert
+        assert_eq!(
+            (claude.provider, claude.api_key, claude.run),
+            (Translator::Claude, None, None)
+        );
+        assert_eq!(
+            (key_kept.provider, key_kept.api_key.as_deref()),
+            (Translator::Codex, Some("env:EXAMPLE_KEY"))
+        );
+        assert_eq!(
+            (script.provider, script.model.as_str(), script.run.as_deref()),
+            (Translator::Script, "", Some("~/bin/translate --to en"))
+        );
+        assert_eq!(api_without_key, Err(vec![translate::NEEDS_API_KEY.to_string()]));
+        assert_eq!(script_without_command, Err(vec![translate::NEEDS_RUN.to_string()]));
+        assert_eq!(
+            key_written_out,
+            Err(vec![format!("`quick_translate.api_key` {}", translate::API_KEY_FORMAT)])
+        );
+        assert_eq!(
+            unknown,
+            Err(vec![
+                "`quick_translate.provider`: unknown provider `google`".to_string()
+            ])
+        );
     }
 
     #[test]

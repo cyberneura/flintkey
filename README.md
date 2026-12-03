@@ -11,7 +11,7 @@ On macOS, installed apps can be searched and opened too, with their icons, witho
 System Settings (and panes such as Bluetooth, Network, VPN, Keyboard and Privacy & Security), the screen saver, locking the screen, restarting, logging out and Launchpad are built in as well.
 Flintkey's own settings are in the launcher too, on every OS: `config` opens the settings window, and `add command Team Wiki` (or `add command https://example.com/wiki`) starts a new command with that title or URL.
 A calculation typed in the launcher (`2^10`, `sqrt(2)*3`, `sin(pi/4)`) is answered in the first row; Enter copies the result.
-With `quick_translate` in `settings.yaml`, Option+Enter (configurable) translates the typed text between two languages with Claude, with the English pronunciation and a button to hear it.
+With `quick_translate` in `settings.yaml`, Option+Enter (configurable) translates the typed text between two languages, with the English pronunciation and a button to hear it. The translator is your choice: Claude Code or Codex (your installed CLI, no API key), the model on the Mac (`fm`), the Anthropic API, or a shell script of your own.
 With `quick_chat`, Command+Enter (configurable) opens a chat with Claude Code or Codex (your installed CLI) in a folder you choose, or with the model on the Mac (`fm`, Apple Foundation Models, macOS 27 and later), starting with the typed text.
 The keys held with Enter can be several modifier keys, and the left or the right key of a pair (`shift+meta`, `right-alt`).
 Both can be turned on in the settings window too.
