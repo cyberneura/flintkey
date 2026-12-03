@@ -1,57 +1,17 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { api, problemsOf, type SettingsForm, type SettingsPage } from './api';
+  import { api, problemsOf } from './api';
   import HotkeyPicker from './HotkeyPicker.svelte';
   import Problems from './Problems.svelte';
+  import SaveBar from './SaveBar.svelte';
+  import SettingsNotices from './SettingsNotices.svelte';
+  import { settings } from './state.svelte';
 
   let { reloadKey, changedKey }: { reloadKey: number; changedKey: number } = $props();
-  /** The files changed on disk while there were unsaved edits here. */
-  let changedWhileEditing = $state(false);
 
-  let page = $state<SettingsPage | null>(null);
-  let form = $state<SettingsForm>({ hotkey: '', display: 'cursor', opacity: 95, terminal: null });
-  let source = $state('');
-  let editingSource = $state(false);
-  let problems = $state<string[]>([]);
-  let status = $state('');
-  let saving = $state(false);
   // `null` until the OS has answered.
   let launchAtLogin = $state<boolean | null>(null);
   let launchProblems = $state<string[]>([]);
-
-  const dirty = $derived(
-    page !== null &&
-      (editingSource ? source !== page.source : JSON.stringify(form) !== JSON.stringify(page.form)),
-  );
-
-  function show(loaded: SettingsPage) {
-    changedWhileEditing = false;
-    page = loaded;
-    form = { ...loaded.form };
-    source = loaded.source;
-    problems = loaded.problems;
-    // The form would show the last settings that could be read, not what the file says.
-    if (!loaded.readable) {
-      editingSource = true;
-    }
-  }
-
-  /**
-   * `background`: a reload the user did not ask for. Its answer is dropped if the user edited meanwhile, so it
-   * never replaces what they typed.
-   */
-  async function load(background = false) {
-    const before = JSON.stringify([form, source, editingSource]);
-    try {
-      const loaded = await api.settingsPage();
-      if (background && JSON.stringify([form, source, editingSource]) !== before) {
-        return;
-      }
-      show(loaded);
-    } catch (error) {
-      problems = problemsOf(error);
-    }
-  }
 
   async function loadLaunchAtLogin() {
     try {
@@ -82,48 +42,6 @@
     untrack(() => loadLaunchAtLogin());
   });
 
-  // Reload whenever the window is shown again or the files change on disk. Unsaved edits are kept (Revert loads
-  // the file again); a change on disk under them is pointed out.
-  $effect(() => {
-    void reloadKey;
-    untrack(() => {
-      if (!dirty) load(true);
-    });
-  });
-
-  $effect(() => {
-    void changedKey;
-    untrack(() => {
-      if (changedKey === 0) return;
-      if (dirty) {
-        changedWhileEditing = true;
-      } else {
-        load(true);
-      }
-    });
-  });
-
-
-  async function save() {
-    saving = true;
-    status = '';
-    try {
-      const base = page?.source ?? '';
-      show(editingSource ? await api.settingsSaveSource(source, base) : await api.settingsSave(form, base));
-      status = 'Saved.';
-    } catch (error) {
-      problems = problemsOf(error);
-    } finally {
-      saving = false;
-    }
-  }
-
-  // Loads the file again, so a file changed outside the window can be picked up.
-  async function revert() {
-    status = '';
-    await load();
-  }
-
   const terminals = [
     { value: '', label: 'OS default' },
     { value: 'terminal', label: 'Terminal.app (macOS)' },
@@ -132,7 +50,9 @@
   ];
 </script>
 
-{#if page}
+{#if settings.page}
+  {@const page = settings.page}
+  {@const form = settings.form}
   <div class="flex max-w-3xl flex-col gap-6">
     <div class="flex items-center justify-between gap-4">
       <h1 class="text-lg font-semibold text-zinc-100">General</h1>
@@ -142,31 +62,28 @@
           data-annotate="general-toggle-yaml"
           class="rounded-md px-2.5 py-1 text-sm text-zinc-400 hover:text-zinc-100"
           onclick={() => {
-            if (!dirty) editingSource = !editingSource;
+            if (!settings.dirty) settings.editingSource = !settings.editingSource;
           }}
-          disabled={dirty || !page.readable}
-          title={dirty ? 'Save or revert first' : !page.readable ? 'settings.yaml has problems; fix it as YAML' : ''}
+          disabled={settings.dirty || !page.readable}
+          title={settings.dirty
+            ? 'Save or revert first'
+            : !page.readable
+              ? 'settings.yaml has problems; fix it as YAML'
+              : ''}
         >
-          {editingSource ? 'Edit as form' : 'Edit as YAML'}
+          {settings.editingSource ? 'Edit as form' : 'Edit as YAML'}
         </button>
       </div>
     </div>
 
-    <Problems {problems} />
+    <SettingsNotices />
 
-    {#if changedWhileEditing}
-      <div class="rounded-md border border-amber-700 bg-amber-950/60 px-3 py-2 text-sm text-amber-100">
-        The configuration files changed on disk while you were editing. If this file changed, Save will be refused;
-        Revert loads it again.
-      </div>
-    {/if}
-
-    {#if editingSource}
+    {#if settings.editingSource}
       <textarea
         data-annotate="general-yaml"
         class="h-72 w-full rounded-md border border-zinc-600 bg-zinc-950 p-3 font-mono text-sm text-zinc-100 outline-none focus:border-amber-500"
         spellcheck="false"
-        bind:value={source}
+        bind:value={settings.source}
       ></textarea>
     {:else}
       <section class="flex flex-col gap-2">
@@ -228,26 +145,7 @@
       </section>
     {/if}
 
-    <div class="flex items-center gap-3">
-      <button
-        type="button"
-        data-annotate="general-save"
-        class="rounded-md bg-amber-500 px-4 py-1.5 text-sm font-medium text-zinc-950 hover:bg-amber-400 disabled:opacity-40"
-        disabled={!dirty || saving || (!editingSource && form.hotkey === '')}
-        onclick={save}
-      >
-        Save
-      </button>
-      <button
-        type="button"
-        data-annotate="general-revert"
-        class="rounded-md px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
-        onclick={revert}
-      >
-        Revert
-      </button>
-      {#if status}<span class="text-sm text-emerald-300">{status}</span>{/if}
-    </div>
+    <SaveBar name="general" />
 
     <section class="flex flex-col gap-2 border-t border-zinc-800 pt-4">
       <label class="flex items-center gap-2 text-sm text-zinc-300">
@@ -279,5 +177,5 @@
     </section>
   </div>
 {:else}
-  <Problems {problems} />
+  <Problems problems={settings.problems} />
 {/if}

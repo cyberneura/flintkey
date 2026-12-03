@@ -233,7 +233,12 @@ pub(crate) fn update_settings(source: &str, settings: &Settings) -> Updated {
     let edited = Document::from_str(source).ok().and_then(|document| {
         let root = document.as_mapping()?;
         apply(&root, &settings_fields(&current), &settings_fields(settings))?;
-        Some(document.to_string())
+        let text = document.to_string();
+        Some(if root.is_empty() {
+            refill_emptied(&text, settings)
+        } else {
+            text
+        })
     });
     match edited {
         Some(text) if parse_settings(&text).as_ref() == Ok(settings) => Updated {
@@ -242,6 +247,19 @@ pub(crate) fn update_settings(source: &str, settings: &Settings) -> Updated {
         },
         _ => rewrite(),
     }
+}
+
+/// What to write when removing the only section of `settings.yaml` left `text` as its comments and `{}`. Kept like
+/// that, every later save would put the whole file on that one line. The comments stay, and the keys of a new file
+/// follow them.
+fn refill_emptied(text: &str, settings: &Settings) -> String {
+    let mut out: String = text.split_inclusive('\n').filter(|line| line.trim() != "{}").collect();
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(newline);
+    }
+    out.push_str(&render_settings(settings).replace('\n', newline));
+    out
 }
 
 /// Applies `command` to the text of an existing file.
@@ -328,9 +346,18 @@ fn apply(mapping: &Mapping, old: &Fields, new: &Fields) -> Option<()> {
             .rev()
             .map(|(name, _)| *name)
             .find(|name| mapping.contains_key(*name));
+        // A table is inserted with its first key only, and takes the others one by one below:
+        // `YamlValue::Mapping` is sorted by key, so inserting it whole would write the keys in alphabetical order.
+        let (first, rest) = match want {
+            Node::Table(fields) if fields.len() > 1 => (Node::Table(fields[..1].to_vec()), Some(fields)),
+            _ => (want.clone(), None),
+        };
         match predecessor {
-            Some(predecessor) => mapping.insert_after(predecessor, *key, to_yaml(want)).then_some(())?,
-            None => mapping.insert_at_index(0, *key, to_yaml(want)),
+            Some(predecessor) => mapping.insert_after(predecessor, *key, to_yaml(&first)).then_some(())?,
+            None => mapping.insert_at_index(0, *key, to_yaml(&first)),
+        }
+        if let Some(fields) = rest {
+            apply(&mapping.get_mapping(*key)?, &fields[..1].to_vec(), fields)?;
         }
     }
     Some(())

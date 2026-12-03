@@ -3,21 +3,44 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { onMount } from 'svelte';
   import type { Os } from '../lib/hotkey';
-  import { api } from './api';
+  import AboutPane from './AboutPane.svelte';
   import CommandsPane from './CommandsPane.svelte';
   import GeneralPane from './GeneralPane.svelte';
+  import QuickChatPane from './QuickChatPane.svelte';
+  import QuickTranslatePane from './QuickTranslatePane.svelte';
+  import { settings } from './state.svelte';
 
-  let pane = $state<'general' | 'commands'>('general');
-  let os = $state<Os>('macos');
+  // General and the quick features each have a pane, but they are all `settings.yaml`: they share one form and one
+  // Save (`state.svelte.ts`).
+  const panes = [
+    { value: 'general', label: 'General' },
+    { value: 'translate', label: 'Quick translation' },
+    { value: 'chat', label: 'Quick chat' },
+    { value: 'commands', label: 'Commands' },
+    { value: 'about', label: 'About' },
+  ] as const;
+  type Pane = (typeof panes)[number]['value'];
+
+  let pane = $state<Pane>('general');
+  const os = $derived<Os>(settings.page?.os ?? 'macos');
   let reloadKey = $state(0);
   /** Counts changes of the configuration files on disk. */
   let changedKey = $state(0);
   let commandsPane: CommandsPane | undefined = $state();
 
   onMount(() => {
-    api.settingsPage().then((page) => (os = page.os)).catch(() => {});
-    const shown = listen('settings-shown', () => reloadKey++);
-    const changed = listen('config-changed', () => changedKey++);
+    void settings.load();
+    // The payload names the pane to show (the tray's About item), or is null to stay on the current one.
+    const shown = listen<string | null>('settings-shown', (event) => {
+      reloadKey++;
+      settings.shown();
+      const named = panes.find((item) => item.value === event.payload);
+      if (named) pane = named.value;
+    });
+    const changed = listen('config-changed', () => {
+      changedKey++;
+      settings.changedOnDisk();
+    });
     const failed = listen<string>('settings-try-failed', (event) => commandsPane?.showTryFailure(event.payload));
     return () => {
       shown.then((stop) => stop());
@@ -34,11 +57,6 @@
       getCurrentWindow().close();
     }
   }
-
-  const panes = [
-    { value: 'general', label: 'General' },
-    { value: 'commands', label: 'Commands' },
-  ] as const;
 </script>
 
 <svelte:window onkeydown={onKeydown} />
@@ -63,8 +81,17 @@
     <div class="h-full overflow-y-auto" class:hidden={pane !== 'general'}>
       <GeneralPane {reloadKey} {changedKey} />
     </div>
+    <div class="h-full overflow-y-auto" class:hidden={pane !== 'translate'}>
+      <QuickTranslatePane />
+    </div>
+    <div class="h-full overflow-y-auto" class:hidden={pane !== 'chat'}>
+      <QuickChatPane />
+    </div>
     <div class="h-full" class:hidden={pane !== 'commands'}>
       <CommandsPane bind:this={commandsPane} {os} {reloadKey} {changedKey} />
+    </div>
+    <div class="h-full" class:hidden={pane !== 'about'}>
+      <AboutPane />
     </div>
   </main>
 </div>

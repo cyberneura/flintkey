@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
+/// The key held with Enter when `quick_translate.modifier` is not written (Option on macOS).
+pub const DEFAULT_MODIFIER: Modifier = Modifier::Alt;
+/// The two languages when `quick_translate.languages` is not written.
+pub const DEFAULT_LANGUAGES: [&str; 2] = ["ja", "en"];
 pub const API_URL: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2023-06-01";
 /// Room for the translation of the longest text sent, with its pronunciation; also bounds a runaway answer.
@@ -90,6 +94,15 @@ pub fn language_name(language: &str) -> &str {
         .map_or(language, |(_, name)| name)
 }
 
+/// The two languages of `languages`, trimmed. `None` unless there are exactly two, neither is empty, and they name
+/// different languages (`[ja, Japanese]` is the same one twice).
+pub fn language_pair(languages: &[String]) -> Option<[String; 2]> {
+    let trimmed: Vec<String> = languages.iter().map(|language| language.trim().to_string()).collect();
+    let pair = <[String; 2]>::try_from(trimmed).ok()?;
+    let different = !language_name(&pair[0]).eq_ignore_ascii_case(language_name(&pair[1]));
+    (pair.iter().all(|language| !language.is_empty()) && different).then_some(pair)
+}
+
 /// Where to get the API key, read from `api_key`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeySource {
@@ -102,7 +115,9 @@ pub enum KeySource {
 impl KeySource {
     pub fn parse(value: &str) -> Option<KeySource> {
         if crate::secrets::is_reference(value) {
-            return Some(KeySource::OnePassword(value.to_string()));
+            // A reference names a vault, an item and a field. Less is not one: a key pasted after `op://`, say.
+            let parts = value.split('/').skip(2).filter(|part| !part.trim().is_empty()).count();
+            return (parts >= 3).then(|| KeySource::OnePassword(value.to_string()));
         }
         let name = value.strip_prefix("env:")?;
         let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
@@ -265,6 +280,31 @@ mod tests {
     }
 
     #[test]
+    fn a_language_pair_is_two_different_languages() {
+        // Arrange
+        let pair = |languages: &[&str]| {
+            let languages: Vec<String> = languages.iter().map(ToString::to_string).collect();
+            language_pair(&languages)
+        };
+
+        // Act / Assert
+        assert_eq!(pair(&[" ja ", "en"]), Some(["ja".to_string(), "en".to_string()]));
+        assert_eq!(
+            pair(&["Klingon", "en"]),
+            Some(["Klingon".to_string(), "en".to_string()])
+        );
+        for refused in [
+            &["ja"][..],
+            &["ja", "en", "fr"],
+            &["ja", " "],
+            &["ja", "JA"],
+            &["ja", "japanese"],
+        ] {
+            assert_eq!(pair(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
     fn voices_follow_the_language_name() {
         assert_eq!(macos_voice("English"), Some("Samantha"));
         assert_eq!(macos_voice("Chinese (Simplified)"), Some("Tingting"));
@@ -290,7 +330,17 @@ mod tests {
             KeySource::parse("env:ANTHROPIC_API_KEY"),
             Some(KeySource::Env("ANTHROPIC_API_KEY".into()))
         );
-        for bad in ["sk-ant-123", "env:", "env:A B", ""] {
+        assert!(KeySource::parse("op://Private/Example/login/credential").is_some());
+        for bad in [
+            "sk-ant-123",
+            "env:",
+            "env:A B",
+            "",
+            "op://",
+            "op://sk-ant-123",
+            "op://Private/Example",
+            "op://Private//credential",
+        ] {
             assert_eq!(KeySource::parse(bad), None, "{bad:?}");
         }
     }

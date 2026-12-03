@@ -752,6 +752,126 @@ mod tests {
         assert_eq!(store.load_settings().unwrap(), Ok(settings));
     }
 
+    const HAND_WRITTEN_SETTINGS: &str = "\
+# my machine
+hotkey: alt+space   # the launcher
+window:
+  display: cursor
+
+# chat with the agent in my notes
+quick_chat:
+  provider: codex   # the other one is not installed here
+  directory: ~/notes
+";
+
+    #[test]
+    fn turning_a_quick_section_on_adds_it_and_keeps_the_rest_of_the_file() {
+        // Arrange
+        let (_dir, store) = store();
+        write(&store, "settings.yaml", HAND_WRITTEN_SETTINGS);
+        let mut settings = store.load_settings().unwrap().unwrap();
+        settings.quick_translate = Some(crate::translate::QuickTranslate {
+            modifier: crate::translate::Modifier::Alt,
+            languages: ["ja".into(), "en".into()],
+            model: crate::translate::DEFAULT_MODEL.into(),
+            api_key: "env:EXAMPLE_KEY".into(),
+        });
+
+        // Act
+        let saved = store.save_settings(&settings).unwrap();
+
+        // Assert: the section goes where a new file has it, with its keys in the same order.
+        assert_eq!(saved, Saved::Edited);
+        let section = "\
+quick_translate:
+  modifier: alt
+  languages:
+    - ja
+    - en
+  model: claude-haiku-5-5
+  api_key: env:EXAMPLE_KEY
+";
+        assert_eq!(
+            store.read_settings_source().unwrap(),
+            HAND_WRITTEN_SETTINGS.replace(
+                "\n# chat with the agent in my notes\n",
+                &format!("{section}\n# chat with the agent in my notes\n")
+            )
+        );
+        assert_eq!(store.load_settings().unwrap(), Ok(settings));
+    }
+
+    #[test]
+    fn turning_off_the_only_section_written_keeps_the_comments_and_writes_the_keys_of_a_new_file() {
+        // Arrange
+        let (_dir, store) = store();
+        write(
+            &store,
+            "settings.yaml",
+            "# Shared settings\n# see the wiki\nquick_translate:\n  # my key\n  api_key: op://Private/Example/credential   # ref\n# end\n",
+        );
+        let mut settings = store.load_settings().unwrap().unwrap();
+        settings.quick_translate = None;
+
+        // Act
+        let removed = store.save_settings(&settings).unwrap();
+        let after_removal = store.read_settings_source().unwrap();
+        settings.opacity = 80;
+        let later = store.save_settings(&settings).unwrap();
+
+        // Assert: not `{}`, which a later save would keep as a one-line file.
+        assert_eq!((removed, later), (Saved::Edited, Saved::Edited));
+        assert_eq!(
+            after_removal,
+            "# Shared settings\n# see the wiki\n# end\nhotkey: alt+space\nwindow:\n  display: cursor\n"
+        );
+        assert_eq!(
+            store.read_settings_source().unwrap(),
+            "# Shared settings\n# see the wiki\n# end\nhotkey: alt+space\nwindow:\n  display: cursor\n  opacity: 80\n"
+        );
+    }
+
+    #[test]
+    fn changing_one_key_of_a_quick_section_keeps_its_other_lines_and_comments() {
+        // Arrange
+        let (_dir, store) = store();
+        write(&store, "settings.yaml", HAND_WRITTEN_SETTINGS);
+        let mut settings = store.load_settings().unwrap().unwrap();
+        settings.quick_chat.as_mut().unwrap().directory = Some("~/work".into());
+
+        // Act
+        let saved = store.save_settings(&settings).unwrap();
+
+        // Assert
+        assert_eq!(saved, Saved::Edited);
+        assert_eq!(
+            store.read_settings_source().unwrap(),
+            HAND_WRITTEN_SETTINGS.replace("directory: ~/notes", "directory: ~/work")
+        );
+    }
+
+    #[test]
+    fn turning_a_quick_section_off_removes_it_and_keeps_the_rest_of_the_file() {
+        // Arrange
+        let (_dir, store) = store();
+        write(&store, "settings.yaml", HAND_WRITTEN_SETTINGS);
+        let mut settings = store.load_settings().unwrap().unwrap();
+        settings.quick_chat = None;
+
+        // Act
+        let saved = store.save_settings(&settings).unwrap();
+
+        // Assert
+        assert_eq!(saved, Saved::Edited);
+        let text = store.read_settings_source().unwrap();
+        assert!(
+            text.starts_with("# my machine\nhotkey: alt+space   # the launcher\nwindow:\n  display: cursor\n"),
+            "{text}"
+        );
+        assert!(!text.contains("quick_chat") && !text.contains("provider"), "{text}");
+        assert_eq!(store.load_settings().unwrap(), Ok(settings));
+    }
+
     #[test]
     fn changing_only_the_opacity_edits_that_line_and_keeps_comments() {
         // Arrange

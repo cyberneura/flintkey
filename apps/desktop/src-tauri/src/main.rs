@@ -3,6 +3,7 @@
 // Do not open a console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod agent;
 mod cli;
 mod clipboard;
@@ -954,11 +955,11 @@ fn open_config_folder(app: &AppHandle) {
     }
 }
 
-/// Shows the settings window. Can be called from any thread.
+/// Shows the settings window, on `pane` if one is named (otherwise where it was left). Can be called from any thread.
 ///
 /// On macOS the app normally stays out of the Dock and the app switcher. While the settings window is open it
 /// behaves like a regular app, so the window can be found again with ⌘Tab and gets keyboard input.
-fn show_settings(app: &AppHandle) {
+fn show_settings(app: &AppHandle, pane: Option<&'static str>) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         hide_launcher(&handle);
@@ -970,7 +971,7 @@ fn show_settings(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
-        let _ = window.emit(EVENT_SETTINGS_SHOWN, ());
+        let _ = window.emit(EVENT_SETTINGS_SHOWN, pane);
     });
 }
 
@@ -982,13 +983,22 @@ fn hide_settings(app: &AppHandle) {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let about = MenuItem::with_id(app, "about", "About Flintkey", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "Show Flintkey", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings\u{2026}", true, None::<&str>)?;
     let config = MenuItem::with_id(app, "config", "Open Config Folder", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Flintkey", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&show, &settings, &config, &PredefinedMenuItem::separator(app)?, &quit],
+        &[
+            &about,
+            &PredefinedMenuItem::separator(app)?,
+            &show,
+            &settings,
+            &config,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
     )?;
 
     let tray = TrayIconBuilder::with_id("main")
@@ -996,7 +1006,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_launcher(app, Focus::Take),
-            "settings" => show_settings(app),
+            "about" => show_settings(app, Some(about::PANE)),
+            "settings" => show_settings(app, None),
             "config" => open_config_folder(app),
             "quit" => app.exit(0),
             _ => {}
@@ -1119,6 +1130,8 @@ fn main() -> ExitCode {
             settings_ui::launch_at_login_set,
             settings_ui::open_keyboard_settings,
             settings_ui::open_settings,
+            about::about_info,
+            about::open_repository,
         ])
         .setup(|app| {
             // Keep the app out of the Dock and the app switcher.

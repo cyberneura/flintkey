@@ -20,7 +20,7 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | Checking the configuration from the command line (`flintkey-desktop check`) | Implemented |
 | Skill for AI coding agents that edit the configuration (`skills/flintkey`) | Implemented |
 | Widgets (above the launcher window) | Not implemented |
-| Settings window (general settings, launcher hotkey, commands) | Implemented |
+| Settings window (general settings, launcher hotkey, quick translation, quick chat, commands, About) | Implemented (not checked on a real machine: the quick feature panes and About) |
 | Plugin system, development-starter plugin | Not implemented |
 | Release builds (signed and notarized macOS dmg, Homebrew cask; unsigned Windows NSIS installer) | Implemented |
 
@@ -95,7 +95,7 @@ Weaknesses that come from choosing Tauri:
 ### Background process
 
 - Stays resident with an icon in the menu bar on macOS and in the task tray on Windows. On macOS it does not appear in the Dock or the app switcher.
-- Tray menu: Show Flintkey / Settings… / Open Config Folder / Quit Flintkey.
+- Tray menu: About Flintkey / Show Flintkey / Settings… / Open Config Folder / Quit Flintkey.
   On Windows, left-clicking the icon shows the window and right-clicking shows the menu.
 - Pressing the `hotkey` in `settings.yaml` shows the window. Pressing it while the window is shown hides it.
 - Pressing a command file's `hotkey` runs that command without showing the window.
@@ -530,7 +530,7 @@ quick_chat:
 | `quick_translate.modifier` | `alt` | Held with Enter: `alt` (Option), `ctrl`, `shift`, `meta` (Command / Windows key); `option`, `cmd` also accepted |
 | `quick_translate.languages` | `[ja, en]` | Two different languages (`[ja, Japanese]` is the same one twice), as codes (`ja`, `en`, `zh`, `ko`, `fr`, `de`, `es`, … shown by name) or names |
 | `quick_translate.model` | `claude-haiku-5-5` | The Anthropic model |
-| `quick_translate.api_key` | required | Where the Anthropic API key comes from: a 1Password reference (`op://…`) or `env:NAME`. The key itself is refused (the folder is meant to be shared with Git) and is never repeated in an error |
+| `quick_translate.api_key` | required | Where the Anthropic API key comes from: a 1Password reference (`op://vault/item/field`; fewer parts are refused) or `env:NAME`. The key itself is refused (the folder is meant to be shared with Git) and is never repeated in an error |
 
 | `quick_chat` | absent (off) | Turns on [quick chat](#quick-chat). `quick_chat: {}` turns it on with the defaults |
 | `quick_chat.modifier` | `meta` | Held with Enter: the same names as `quick_translate.modifier`. Must differ from `quick_translate.modifier` when both are on |
@@ -539,7 +539,8 @@ quick_chat:
 | `quick_chat.directory` | `chat` in the state folder | The folder the agent runs in: an absolute path or one starting with `~`. Must exist (the default folder is made on first use) |
 | `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks (see [Quick chat](#quick-chat)) |
 
-The settings window does not edit `quick_translate` or `quick_chat`; saving from it keeps what the file has.
+The settings window has a switch for each of `quick_translate` and `quick_chat`. Off is the section being absent:
+turning one off and saving removes the section and its values from the file.
 
 If the file is missing or empty, the defaults are used.
 
@@ -948,7 +949,8 @@ Plugins will be external processes (any language, a crash does not stop the main
 
 ## Settings window
 
-Opened from the tray menu (Settings…) or with ⌘, (Ctrl+, elsewhere) in the launcher. Everything it changes is written
+Opened from the tray menu (Settings…, or About Flintkey for the About pane) or with ⌘, (Ctrl+, elsewhere) in the
+launcher. Everything it changes is written
 to the YAML files through `Store`, so hand-written comments and formatting survive (see "Saving"). A file can also be
 edited as raw YAML in the same window; text that is not valid is refused and nothing is written.
 
@@ -967,6 +969,38 @@ it inline before any stylesheet loads.
   that item exists; turning Flintkey off under System Settings > Login Items on macOS leaves the item in place, so
   the checkbox stays on.
 - Saving registers the hotkeys again at once; a hotkey that cannot be registered is shown as a problem.
+
+### Quick translation, Quick chat
+
+A pane for each quick feature: a switch, and under it the keys of `quick_translate` (the key held with Enter,
+languages, model and the source of the API key) or `quick_chat` (the key held with Enter, agent, model, folder and
+`inherit`).
+
+- These panes and General all edit `settings.yaml`, so they share one form and one Save
+  (`apps/desktop/src/settings/state.svelte.ts`): Save on any of them saves what all of them changed, and Revert
+  reverts all of them. With a form per pane, saving one would change the file under the others, whose saves would
+  then be refused. While the file is edited as YAML on General, these panes show no fields.
+- The fields are kept while a section is off, so turning it off and on again does not lose what was typed; they are
+  saved only while it is on.
+- The same rules as the file apply and every problem is listed at once. The source of the API key is a reference
+  (`op://vault/item/field`, `env:NAME`); a key typed there is refused and not repeated.
+- Choosing another agent moves a model that was at its agent's default to the new agent's default.
+
+### About
+
+The app's icon and name, the two lines below, a one-line description, and the repository (opened in the browser):
+
+```
+Version 0.19.0
+(2026-12-03 10:20 JST)
+```
+
+The second line is when the binary was built, in the time zone of the machine showing it, to the minute. The build
+script embeds the time as seconds since 1970 (`SOURCE_DATE_EPOCH` when set, otherwise the clock); release builds run
+the script every time, development builds only when Cargo has another reason to, so theirs can be old. The zone is
+the abbreviation in the system's time zone data (`tm_zone` of `localtime_r`) on macOS and Linux. The WebView's
+`Intl` is not asked there: it only has the abbreviations its display language uses, so an English-language system in
+Tokyo would get `GMT+9`. Windows has no abbreviations, so there the WebView's name is shown.
 
 ### Hotkey picker
 
