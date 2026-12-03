@@ -5,8 +5,9 @@
 
 use flintkey_core::chat::{self, Provider, QuickChat};
 use flintkey_core::launch::TerminalApp;
-use flintkey_core::settings::{Display, Settings};
-use flintkey_core::translate::{self, KeySource, Modifier, QuickTranslate};
+use flintkey_core::modifier::Modifiers;
+use flintkey_core::settings::{self, Display, Settings};
+use flintkey_core::translate::{self, KeySource, QuickTranslate};
 use flintkey_core::{Action, Command, Os, Param};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -30,7 +31,7 @@ pub struct SettingsForm {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuickTranslateForm {
     pub enabled: bool,
-    /// `alt` / `ctrl` / `shift` / `meta`.
+    /// The keys held with Enter, as the file writes them (`alt`, `shift+right-meta`).
     pub modifier: String,
     pub languages: [String; 2],
     pub model: String,
@@ -42,9 +43,9 @@ pub struct QuickTranslateForm {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuickChatForm {
     pub enabled: bool,
-    /// `alt` / `ctrl` / `shift` / `meta`.
+    /// The keys held with Enter, as the file writes them (`meta`, `ctrl+left-shift`).
     pub modifier: String,
-    /// `claude` / `codex`.
+    /// `claude` / `codex` / `fm`.
     pub provider: String,
     pub model: String,
     /// Empty means the default folder.
@@ -71,7 +72,7 @@ impl Default for QuickTranslateForm {
     fn default() -> Self {
         Self {
             enabled: false,
-            modifier: translate::DEFAULT_MODIFIER.name().to_string(),
+            modifier: translate::DEFAULT_MODIFIER.name(),
             languages: translate::DEFAULT_LANGUAGES.map(str::to_string),
             model: translate::DEFAULT_MODEL.to_string(),
             api_key: String::new(),
@@ -84,7 +85,7 @@ impl Default for QuickChatForm {
     fn default() -> Self {
         Self {
             enabled: false,
-            modifier: chat::DEFAULT_MODIFIER.name().to_string(),
+            modifier: chat::DEFAULT_MODIFIER.name(),
             provider: Provider::Claude.name().to_string(),
             model: Provider::Claude.default_model().to_string(),
             directory: String::new(),
@@ -93,12 +94,14 @@ impl Default for QuickChatForm {
     }
 }
 
-fn modifier_named(name: &str, key: &str, problems: &mut Vec<String>) -> Option<Modifier> {
-    let found = Modifier::from_name(name.trim());
-    if found.is_none() {
-        problems.push(format!("`{key}`: unknown modifier `{name}`"));
+fn modifier_named(name: &str, key: &str, problems: &mut Vec<String>) -> Option<Modifiers> {
+    match Modifiers::parse(name) {
+        Ok(found) => Some(found),
+        Err(problem) => {
+            problems.push(format!("`{key}`: {problem}"));
+            None
+        }
     }
-    found
 }
 
 /// A model name as the file would give it (trimmed), or a problem if nothing is typed.
@@ -117,7 +120,7 @@ impl QuickTranslateForm {
             None => Self::default(),
             Some(settings) => Self {
                 enabled: true,
-                modifier: settings.modifier.name().to_string(),
+                modifier: settings.modifier.name(),
                 languages: settings.languages.clone(),
                 model: settings.model.clone(),
                 api_key: settings.api_key.clone(),
@@ -159,7 +162,7 @@ impl QuickChatForm {
             None => Self::default(),
             Some(settings) => Self {
                 enabled: true,
-                modifier: settings.modifier.name().to_string(),
+                modifier: settings.modifier.name(),
                 provider: settings.provider.name().to_string(),
                 model: settings.model.clone(),
                 directory: settings.directory.clone().unwrap_or_default(),
@@ -288,12 +291,9 @@ impl SettingsForm {
         let quick_translate = self.quick_translate.to_settings(&mut problems);
         let quick_chat = self.quick_chat.to_settings(&mut problems);
         if let (Some(translate), Some(chat)) = (&quick_translate, &quick_chat)
-            && translate.modifier == chat.modifier
+            && let Some(conflict) = settings::modifier_conflict(&chat.modifier, &translate.modifier)
         {
-            problems.push(format!(
-                "`quick_chat.modifier` must differ from `quick_translate.modifier` (both are `{}`)",
-                chat.modifier.name()
-            ));
+            problems.push(conflict);
         }
         match display {
             Some(display) if problems.is_empty() => Ok(Settings {
@@ -658,7 +658,7 @@ mod tests {
         assert_eq!(
             settings.quick_translate,
             Some(QuickTranslate {
-                modifier: Modifier::Alt,
+                modifier: translate::DEFAULT_MODIFIER,
                 languages: ["en".into(), "fr".into()],
                 model: "example-model".into(),
                 api_key: "env:EXAMPLE_KEY".into(),
@@ -667,7 +667,7 @@ mod tests {
         assert_eq!(
             settings.quick_chat,
             Some(QuickChat {
-                modifier: Modifier::Meta,
+                modifier: chat::DEFAULT_MODIFIER,
                 provider: Provider::Claude,
                 model: "claude-sonnet-5-5".into(),
                 directory: Some("~/notes".into()),
@@ -706,11 +706,11 @@ mod tests {
         assert_eq!(
             problems,
             [
-                "`quick_translate.modifier`: unknown modifier `fn`",
+                "`quick_translate.modifier`: unknown modifier `fn` (expected `alt`, `ctrl`, `shift` or `meta`, each optionally with `left-` or `right-`, joined with `+`)",
                 "`quick_translate.languages` must be two different languages",
                 "`quick_translate.model` must not be empty",
                 "`quick_translate.api_key` must be a 1Password reference (`op://vault/item/field`) or `env:NAME`, not the key itself",
-                "`quick_chat.modifier`: unknown modifier `hyper`",
+                "`quick_chat.modifier`: unknown modifier `hyper` (expected `alt`, `ctrl`, `shift` or `meta`, each optionally with `left-` or `right-`, joined with `+`)",
                 "`quick_chat.provider`: unknown provider `other`",
                 "`quick_chat.model` must not be empty",
                 "`quick_chat.directory` must be an absolute path or start with `~`",
@@ -744,6 +744,45 @@ mod tests {
             ])
         );
         assert!(translate_off.is_ok(), "{translate_off:?}");
+    }
+
+    #[test]
+    fn several_keys_and_sides_are_saved_and_overlapping_ones_are_refused() {
+        // Arrange
+        let with = |translate: &str, chat: &str| SettingsForm {
+            quick_translate: QuickTranslateForm {
+                modifier: translate.into(),
+                ..translate_on()
+            },
+            quick_chat: QuickChatForm {
+                modifier: chat.into(),
+                ..chat_on()
+            },
+            ..plain_form()
+        };
+
+        // Act
+        let apart = with("Right-Option", "cmd + shift").to_settings().unwrap();
+        let overlapping = with("right-alt", "alt").to_settings();
+        let none = with("", "meta").to_settings();
+
+        // Assert
+        assert_eq!(apart.quick_translate.unwrap().modifier.name(), "right-alt");
+        assert_eq!(apart.quick_chat.unwrap().modifier.name(), "shift+meta");
+        assert_eq!(
+            overlapping,
+            Err(vec![
+                "`quick_chat.modifier` (`alt`) and `quick_translate.modifier` (`right-alt`) would both start with \
+                 the same keys held; give one of them another key or the other side"
+                    .to_string()
+            ])
+        );
+        assert_eq!(
+            none,
+            Err(vec![
+                "`quick_translate.modifier`: needs at least one key (`alt`, `ctrl`, `shift` or `meta`)".to_string()
+            ])
+        );
     }
 
     #[test]

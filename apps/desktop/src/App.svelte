@@ -6,16 +6,10 @@
   import TypeIcon from './lib/TypeIcon.svelte';
   import { intentFor, moveSelection } from './lib/keys';
   import { latestOnly } from './lib/latest';
-  import { chatHint, isChatKey, type ChatSettings } from './lib/chat-key';
+  import { chatHint, type ChatSettings } from './lib/chat-key';
+  import { enterFit, fit, modifierLabel, noFlags, noneHeld, track, type Flags, type Held } from './lib/modifier';
   import { afterKeyword, completion, hint, missing, type Param } from './lib/params';
-  import {
-    direction,
-    isModifierKey,
-    isTranslateKey,
-    modifierLabel,
-    type TranslateSettings,
-    type Translation,
-  } from './lib/translate';
+  import { direction, type TranslateSettings, type Translation } from './lib/translate';
 
   interface Row {
     id: string;
@@ -62,11 +56,33 @@
 
   let query = $state('');
   let translateSettings = $state<TranslateSettings | null>(null);
-  /** The quick translation modifier is held down: show what Enter with it does. */
-  let modifierHeld = $state(false);
   let chatSettings = $state<ChatSettings | null>(null);
-  /** The quick chat modifier is held down: show what Enter with it does. */
-  let chatModifierHeld = $state(false);
+  /** The modifier keys down as of the last key event, and which of each pair (see `track`). */
+  let modifierFlags = $state<Flags>(noFlags());
+  let modifierSides = $state<Held>(noneHeld());
+  /** The quick translation keys are held down: show what Enter with them does. */
+  const modifierHeld = $derived(
+    translateSettings !== null && fit(translateSettings.modifier, modifierFlags, modifierSides) === 'yes',
+  );
+  /** The quick chat keys are held down: show what Enter with them does. */
+  const chatModifierHeld = $derived(
+    chatSettings !== null && fit(chatSettings.modifier, modifierFlags, modifierSides) === 'yes',
+  );
+
+  function releaseModifiers() {
+    modifierFlags = noFlags();
+    modifierSides = noneHeld();
+  }
+
+  function followModifiers(event: KeyboardEvent) {
+    modifierFlags = {
+      altKey: event.altKey,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      metaKey: event.metaKey,
+    };
+    modifierSides = track(modifierSides, event);
+  }
   /** The last quick translation asked for, and the text it is for. Shown while the input still says that text. */
   let translation = $state<{ text: string; loading: boolean; result: Translation | null; error: string | null } | null>(
     null,
@@ -204,7 +220,6 @@
     if (JSON.stringify(settings) !== JSON.stringify(translateSettings)) {
       translation = null;
       translations += 1;
-      modifierHeld = false;
     }
     translateSettings = settings;
   }
@@ -310,22 +325,25 @@
     if (document.activeElement !== input && !event.metaKey && !event.ctrlKey) {
       input?.focus();
     }
-    if (translateSettings && isModifierKey(event.key, translateSettings.modifier)) {
-      modifierHeld = true;
-    }
-    if (chatSettings && isModifierKey(event.key, chatSettings.modifier)) {
-      chatModifierHeld = true;
-    }
-    if (chatSettings && isChatKey(event, chatSettings.modifier)) {
+    followModifiers(event);
+    const chatFit = chatSettings ? enterFit(event, chatSettings.modifier, modifierSides) : 'no';
+    const translateFit = translateSettings ? enterFit(event, translateSettings.modifier, modifierSides) : 'no';
+    if (chatFit === 'yes') {
       event.preventDefault();
       // Holding the keys repeats them: one chat, and the repeats must not run the selected row either.
       if (!event.repeat) startChat();
       return;
     }
-    if (translateSettings && isTranslateKey(event, translateSettings.modifier)) {
+    if (translateFit === 'yes') {
       event.preventDefault();
       // Holding the keys repeats them: one translation, and the repeats must not run the selected row either.
       if (!event.repeat) startTranslation();
+      return;
+    }
+    if (chatFit === 'side' || translateFit === 'side') {
+      // The keys of a quick feature, but on the other side, or a side this window did not see go down (held since
+      // before it was shown). Running the selected row instead would surprise; do nothing.
+      event.preventDefault();
       return;
     }
     const intent = intentFor(event);
@@ -348,12 +366,7 @@
   }
 
   function onKeyup(event: KeyboardEvent) {
-    if (translateSettings && isModifierKey(event.key, translateSettings.modifier)) {
-      modifierHeld = false;
-    }
-    if (chatSettings && isModifierKey(event.key, chatSettings.modifier)) {
-      chatModifierHeld = false;
-    }
+    followModifiers(event);
   }
 
   function onBackdropMousedown(event: MouseEvent) {
@@ -399,8 +412,7 @@
         showing = 0;
         query = '';
         blocked = false;
-        modifierHeld = false;
-        chatModifierHeld = false;
+        releaseModifiers();
         translation = null;
         translations += 1;
         help = null;
@@ -432,10 +444,7 @@
 <svelte:window
   onkeydown={onKeydown}
   onkeyup={onKeyup}
-  onblur={() => {
-    modifierHeld = false;
-    chatModifierHeld = false;
-  }}
+  onblur={releaseModifiers}
 />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->

@@ -5,12 +5,13 @@
 //! with curl (part of macOS and Windows), and everything it needs, the API key included, goes through its standard
 //! input, so the key never appears in a process list or on disk.
 
+use crate::modifier::{Key, Modifiers};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 /// The key held with Enter when `quick_translate.modifier` is not written (Option on macOS).
-pub const DEFAULT_MODIFIER: Modifier = Modifier::Alt;
+pub const DEFAULT_MODIFIER: Modifiers = Modifiers::only(Key::Alt);
 /// The two languages when `quick_translate.languages` is not written.
 pub const DEFAULT_LANGUAGES: [&str; 2] = ["ja", "en"];
 pub const API_URL: &str = "https://api.anthropic.com/v1/messages";
@@ -22,46 +23,11 @@ pub const MAX_TEXT: usize = 2000;
 /// Seconds curl waits for the whole answer.
 pub const TIMEOUT_SECONDS: u32 = 30;
 
-/// The key held with Enter to translate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Modifier {
-    /// Option on macOS.
-    Alt,
-    Ctrl,
-    Shift,
-    /// Command on macOS, the Windows key on Windows.
-    Meta,
-}
-
-impl Modifier {
-    pub const ALL: [Modifier; 4] = [Modifier::Alt, Modifier::Ctrl, Modifier::Shift, Modifier::Meta];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Modifier::Alt => "alt",
-            Modifier::Ctrl => "ctrl",
-            Modifier::Shift => "shift",
-            Modifier::Meta => "meta",
-        }
-    }
-
-    /// Also takes the names hotkeys use for the same keys (`option`, `cmd`, …).
-    pub fn from_name(name: &str) -> Option<Modifier> {
-        match name.to_ascii_lowercase().as_str() {
-            "alt" | "option" | "opt" => Some(Modifier::Alt),
-            "ctrl" | "control" => Some(Modifier::Ctrl),
-            "shift" => Some(Modifier::Shift),
-            "meta" | "cmd" | "command" | "super" | "win" => Some(Modifier::Meta),
-            _ => None,
-        }
-    }
-}
-
 /// `quick_translate` in `settings.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuickTranslate {
-    pub modifier: Modifier,
+    /// The keys held with Enter to translate.
+    pub modifier: Modifiers,
     /// The two languages, as language codes (`ja`, `en`) or names; codes in [`LANGUAGES`] are shown by name.
     pub languages: [String; 2],
     pub model: String,
@@ -262,21 +228,11 @@ mod tests {
 
     fn settings() -> QuickTranslate {
         QuickTranslate {
-            modifier: Modifier::Alt,
+            modifier: DEFAULT_MODIFIER,
             languages: ["ja".into(), "en".into()],
             model: DEFAULT_MODEL.into(),
             api_key: "op://Private/Example/credential".into(),
         }
-    }
-
-    #[test]
-    fn modifiers_are_read_by_their_names_and_aliases() {
-        for modifier in Modifier::ALL {
-            assert_eq!(Modifier::from_name(modifier.name()), Some(modifier));
-        }
-        assert_eq!(Modifier::from_name("Option"), Some(Modifier::Alt));
-        assert_eq!(Modifier::from_name("cmd"), Some(Modifier::Meta));
-        assert_eq!(Modifier::from_name("fn"), None);
     }
 
     #[test]

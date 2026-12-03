@@ -3,7 +3,8 @@
 use crate::chat::{self, Provider, QuickChat};
 use crate::diagnostic::Diagnostic;
 use crate::launch::TerminalApp;
-use crate::translate::{self, KeySource, Modifier, QuickTranslate};
+use crate::modifier::Modifiers;
+use crate::translate::{self, KeySource, QuickTranslate};
 use serde::Deserialize;
 use serde_saphyr::Spanned;
 
@@ -188,8 +189,8 @@ fn quick_translate(raw: Spanned<RawQuickTranslate>, problems: &mut Vec<Diagnosti
     let section = raw.value;
     let modifier = match section.modifier {
         None => translate::DEFAULT_MODIFIER,
-        Some(name) => Modifier::from_name(&name.value).unwrap_or_else(|| {
-            problems.push(unknown_modifier(&name));
+        Some(name) => Modifiers::parse(&name.value).unwrap_or_else(|problem| {
+            problems.push(problem_at(&name, problem));
             translate::DEFAULT_MODIFIER
         }),
     };
@@ -243,22 +244,31 @@ fn quick_translate(raw: Spanned<RawQuickTranslate>, problems: &mut Vec<Diagnosti
     })
 }
 
-fn unknown_modifier(name: &Spanned<String>) -> Diagnostic {
-    let names: Vec<&str> = Modifier::ALL.iter().map(|modifier| modifier.name()).collect();
-    problem_at(
-        name,
+/// Why quick chat and quick translation cannot both have these keys: one way of holding them would start both
+/// ([`Modifiers::overlaps`]). `None` when they are apart.
+pub fn modifier_conflict(chat: &Modifiers, translate: &Modifiers) -> Option<String> {
+    if !chat.overlaps(translate) {
+        return None;
+    }
+    Some(if chat == translate {
         format!(
-            "unknown modifier `{}` (expected one of: {})",
-            name.value,
-            names.join(", ")
-        ),
-    )
+            "`quick_chat.modifier` must differ from `quick_translate.modifier` (both are `{}`)",
+            chat.name()
+        )
+    } else {
+        format!(
+            "`quick_chat.modifier` (`{}`) and `quick_translate.modifier` (`{}`) would both start with the same keys \
+             held; give one of them another key or the other side",
+            chat.name(),
+            translate.name()
+        )
+    })
 }
 
-/// `translate_modifier`: the modifier of quick translation, when it is on. The two must differ.
+/// `translate_modifier`: the modifier of quick translation, when it is on. The two must not overlap.
 fn quick_chat(
     raw: Spanned<RawQuickChat>,
-    translate_modifier: Option<Modifier>,
+    translate_modifier: Option<Modifiers>,
     problems: &mut Vec<Diagnostic>,
 ) -> Option<QuickChat> {
     let before = problems.len();
@@ -266,16 +276,15 @@ fn quick_chat(
     let section = raw.value;
     let modifier = match &section.modifier {
         None => chat::DEFAULT_MODIFIER,
-        Some(name) => Modifier::from_name(&name.value).unwrap_or_else(|| {
-            problems.push(unknown_modifier(name));
+        Some(name) => Modifiers::parse(&name.value).unwrap_or_else(|problem| {
+            problems.push(problem_at(name, problem));
             chat::DEFAULT_MODIFIER
         }),
     };
-    if problems.len() == before && translate_modifier == Some(modifier) {
-        let message = format!(
-            "`quick_chat.modifier` must differ from `quick_translate.modifier` (both are `{}`)",
-            modifier.name()
-        );
+    let conflict = translate_modifier
+        .filter(|_| problems.len() == before)
+        .and_then(|translate| modifier_conflict(&modifier, &translate));
+    if let Some(message) = conflict {
         problems.push(match &section.modifier {
             Some(name) => problem_at(name, message),
             None => Diagnostic::at(line, column, message),
@@ -457,7 +466,7 @@ mod tests {
         assert_eq!(
             settings.quick_translate,
             Some(QuickTranslate {
-                modifier: Modifier::Alt,
+                modifier: translate::DEFAULT_MODIFIER,
                 languages: ["ja".into(), "en".into()],
                 model: translate::DEFAULT_MODEL.into(),
                 api_key: "op://Private/Example/credential".into(),
@@ -474,7 +483,7 @@ mod tests {
         let found = parse_settings(source).unwrap().quick_translate.unwrap();
 
         // Assert
-        assert_eq!(found.modifier, Modifier::Meta);
+        assert_eq!(found.modifier, Modifiers::parse("meta").unwrap());
         assert_eq!(found.languages, ["en".to_string(), "fr".to_string()]);
         assert_eq!(found.model, "claude-sonnet-5-5");
         assert_eq!(found.api_key, "env:ANTHROPIC_API_KEY");
@@ -522,7 +531,7 @@ mod tests {
         assert_eq!(
             settings.quick_chat,
             Some(QuickChat {
-                modifier: Modifier::Meta,
+                modifier: chat::DEFAULT_MODIFIER,
                 provider: Provider::Claude,
                 model: "claude-sonnet-5-5".into(),
                 directory: None,
@@ -543,7 +552,7 @@ mod tests {
         assert_eq!(
             found,
             QuickChat {
-                modifier: Modifier::Ctrl,
+                modifier: Modifiers::parse("ctrl").unwrap(),
                 provider: Provider::Codex,
                 model: "gpt-custom".into(),
                 directory: Some("~/notes".into()),
@@ -564,7 +573,7 @@ mod tests {
     #[test]
     fn quick_chat_problems_are_reported_with_their_lines() {
         // Arrange
-        let source = "quick_chat:\n  modifier: fn\n  provider: fm\n  model: ''\n  directory: notes\n";
+        let source = "quick_chat:\n  modifier: fn\n  provider: gemini\n  model: ''\n  directory: notes\n";
 
         // Act
         let problems: Vec<String> = parse_settings(source)
@@ -577,8 +586,8 @@ mod tests {
         assert_eq!(
             problems,
             [
-                "line 2, column 13: unknown modifier `fn` (expected one of: alt, ctrl, shift, meta)",
-                "line 3, column 13: unknown provider `fm` (expected one of: claude, codex)",
+                "line 2, column 13: unknown modifier `fn` (expected `alt`, `ctrl`, `shift` or `meta`, each optionally with `left-` or `right-`, joined with `+`)",
+                "line 3, column 13: unknown provider `gemini` (expected one of: claude, codex, fm)",
                 "line 4, column 10: `model` must not be empty",
                 "line 5, column 14: `directory` must be an absolute path or start with `~`",
             ]
@@ -604,6 +613,41 @@ mod tests {
         assert_eq!(defaulted.len(), 1);
         assert_eq!(defaulted[0].line, Some(5));
         assert!(parse_settings(differ).is_ok());
+    }
+
+    #[test]
+    fn modifiers_may_be_several_keys_and_name_a_side() {
+        // Arrange
+        let source = "quick_translate:\n  modifier: right-option\n  api_key: env:KEY\nquick_chat:\n  modifier: cmd + shift\n  provider: fm\n";
+
+        // Act
+        let settings = parse_settings(source).unwrap();
+
+        // Assert
+        assert_eq!(settings.quick_translate.unwrap().modifier.name(), "right-alt");
+        let chat = settings.quick_chat.unwrap();
+        assert_eq!(chat.modifier.name(), "shift+meta");
+        assert_eq!((chat.provider, chat.model.as_str()), (Provider::Fm, "system"));
+    }
+
+    #[test]
+    fn modifiers_that_one_way_of_holding_the_keys_would_both_start_are_refused() {
+        // Arrange: either Option overlaps the right one; the two sides of Option do not.
+        let overlap = "quick_translate:\n  modifier: right-alt\n  api_key: env:KEY\nquick_chat:\n  modifier: alt\n";
+        let apart = "quick_translate:\n  modifier: right-alt\n  api_key: env:KEY\nquick_chat:\n  modifier: left-alt\n";
+        let more_keys = "quick_translate:\n  modifier: alt\n  api_key: env:KEY\nquick_chat:\n  modifier: alt+shift\n";
+
+        // Act
+        let problems = parse_settings(overlap).unwrap_err();
+
+        // Assert
+        assert_eq!(
+            problems[0].to_string(),
+            "line 5, column 13: `quick_chat.modifier` (`alt`) and `quick_translate.modifier` (`right-alt`) would both \
+             start with the same keys held; give one of them another key or the other side"
+        );
+        assert!(parse_settings(apart).is_ok());
+        assert!(parse_settings(more_keys).is_ok());
     }
 
     #[test]

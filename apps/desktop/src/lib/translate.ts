@@ -1,11 +1,6 @@
 /** Quick translation in the launcher: the key that starts it, and the direction shown before it is asked for. */
 
-import { isModifierEnter, type Modifier } from './modifier';
-
-export { isModifierKey, modifierLabel, type KeyState, type Modifier } from './modifier';
-
-/** Enter with the quick translation modifier (see [`isModifierEnter`]). */
-export const isTranslateKey = isModifierEnter;
+import type { Modifiers } from './modifier';
 
 export interface Language {
   /** As written in `settings.yaml`: a code such as `ja`, or a name. */
@@ -16,7 +11,8 @@ export interface Language {
 
 /** `quick_translate` from the settings, as the app hands it to the page. */
 export interface TranslateSettings {
-  modifier: Modifier;
+  /** The keys held with Enter to translate. */
+  modifier: Modifiers;
   languages: [Language, Language];
   /** Whether this OS can read a translation aloud. */
   speak: boolean;

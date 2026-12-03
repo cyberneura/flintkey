@@ -3,6 +3,7 @@ import { Chat, type AgentIo, type ChatSession, type Provider, type Started } fro
 
 type Call =
   | { command: 'start'; id: number; agent: string; model: string; inherit: boolean }
+  | { command: 'respond'; id: number; conversation: number; prompt: string }
   | { command: 'write'; id: number; payload: any }
   | { command: 'stop'; id: number; generation: number };
 
@@ -49,6 +50,11 @@ function setup(failing: Partial<Record<Command, string>> = {}) {
       await pass('start');
       return started;
     },
+    respond: async (id, generation, conversation, prompt) => {
+      calls.push({ command: 'respond', id, conversation, prompt });
+      generations.push(generation);
+      await pass('respond');
+    },
     write: async (id, line) => {
       calls.push({ command: 'write', id, payload: JSON.parse(line) });
       await pass('write');
@@ -70,7 +76,7 @@ function session(provider: Provider, text: string | null = null, extra: Partial<
   return {
     text,
     provider,
-    model: provider === 'claude' ? 'claude-sonnet-5-5' : 'gpt-6.2-sol',
+    model: { claude: 'claude-sonnet-5-5', codex: 'gpt-6.2-sol', fm: 'system' }[provider],
     inherit: false,
     directory: '/home/me/notes',
     ...extra,
@@ -460,5 +466,127 @@ describe('Chat with Codex', () => {
     expect(card).toMatchObject({ decision: 'deny' });
     expect(of('write').filter((call) => call.id === 12 && 'result' in call.payload)).toEqual([]);
     expect(of('write').find((call) => call.id === 12 && call.payload.method === 'initialize')).toBeDefined();
+  });
+});
+
+describe('Chat with fm', () => {
+  it('starts no process for the conversation and one per message', async () => {
+    // Arrange
+    const { chat, of } = setup();
+
+    // Act
+    await chat.begin(session('fm', 'What is a flint?'));
+    await settle();
+
+    // Assert: the conversation takes id 11 without a process; the message is process 12 of conversation 11.
+    expect(of('start')).toEqual([{ command: 'start', id: 11, agent: 'fm', model: 'system', inherit: false }]);
+    expect(of('respond')).toEqual([{ command: 'respond', id: 12, conversation: 11, prompt: 'What is a flint?' }]);
+    expect(of('write')).toEqual([]);
+    expect(chat.items).toEqual([
+      { kind: 'note', text: 'Apple Foundation Models · runs on this Mac, without tools', level: 'info' },
+      { kind: 'user', text: 'What is a flint?' },
+    ]);
+    expect(chat.busy).toBe(true);
+  });
+
+  it('shows the answer as it arrives and is ready for the next message when fm ends', async () => {
+    // Arrange
+    const { chat, of } = setup();
+    await chat.begin(session('fm', 'Hello'));
+    await settle();
+
+    // Act
+    chat.chunk(12, 'A flint is ');
+    chat.chunk(12, 'a stone.\n');
+    // Output of a process that is not this turn's is dropped.
+    chat.chunk(99, 'stray');
+    chat.exit(12, 0);
+    const sent = chat.send('And a key?');
+    await settle();
+
+    // Assert
+    expect(chat.items.find((item) => item.kind === 'text')).toEqual({
+      kind: 'text',
+      text: 'A flint is a stone.',
+      streaming: false,
+    });
+    expect(chat.items.some((item) => item.kind === 'note' && item.level === 'error')).toBe(false);
+    expect(sent).toBe(true);
+    expect(of('respond').map((call) => [call.id, call.conversation, call.prompt])).toEqual([
+      [12, 11, 'Hello'],
+      [13, 11, 'And a key?'],
+    ]);
+  });
+
+  it('reports a failed answer in its own words, after what fm wrote', async () => {
+    // Arrange
+    const { chat } = setup();
+    await chat.begin(session('fm', 'Hello'));
+    await settle();
+
+    // Act
+    chat.stderr(12, 'The model is not available');
+    chat.exit(12, 1);
+
+    // Assert
+    const errors = chat.items.filter((item) => item.kind === 'note' && item.level === 'error');
+    expect(errors.map((item) => (item.kind === 'note' ? item.text : ''))).toEqual([
+      'The model is not available',
+      'fm failed (exit code 1).',
+    ]);
+    expect(chat.busy).toBe(false);
+    expect(chat.ready).toBe(true);
+  });
+
+  it('shows why a message could not be sent and can send again', async () => {
+    // Arrange
+    const { chat, of } = setup({ respond: '/usr/bin/fm was not found' });
+
+    // Act
+    await chat.begin(session('fm', 'Hello'));
+    await settle();
+
+    // Assert
+    expect(chat.items.at(-1)).toEqual({ kind: 'note', text: 'Error: /usr/bin/fm was not found', level: 'error' });
+    expect(chat.busy).toBe(false);
+    expect(of('respond')).toHaveLength(1);
+  });
+
+  it('stops the process of the answer on Stop, and drops what arrives afterwards', async () => {
+    // Arrange
+    const { chat, of } = setup();
+    await chat.begin(session('fm', 'Hello'));
+    await settle();
+    chat.chunk(12, 'A fli');
+
+    // Act
+    await chat.interrupt();
+    chat.chunk(12, 'nt');
+    chat.exit(12, null);
+
+    // Assert
+    expect(of('stop')).toEqual([{ command: 'stop', id: 12, generation: 3 }]);
+    expect(chat.items.find((item) => item.kind === 'text')).toMatchObject({ text: 'A fli', streaming: false });
+    expect(chat.busy).toBe(false);
+    expect(chat.items.some((item) => item.kind === 'note' && item.text.startsWith('fm failed'))).toBe(false);
+  });
+
+  it('New chat stops the answer and starts another conversation', async () => {
+    // Arrange
+    const { chat, of } = setup();
+    await chat.begin(session('fm', 'Hello'));
+    await settle();
+
+    // Act
+    await chat.restart();
+    chat.chunk(12, 'late');
+    chat.send('Again');
+    await settle();
+
+    // Assert: both the conversation's number and the running answer are stopped; the new conversation is 13.
+    expect(of('stop').map((call) => call.id)).toEqual([11, 12]);
+    expect(of('start').map((call) => call.id)).toEqual([11, 13]);
+    expect(of('respond').at(-1)).toEqual({ command: 'respond', id: 14, conversation: 13, prompt: 'Again' });
+    expect(chat.items.some((item) => item.kind === 'text')).toBe(false);
   });
 });

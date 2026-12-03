@@ -50,7 +50,9 @@
             onchange={(value) => (translate.modifier = value)}
           />
           {#if settings.sameModifier}
-            <p class="text-xs text-amber-300">Quick chat uses this key too. Choose a different one for one of them.</p>
+            <p class="text-xs text-amber-300">
+              Quick chat starts with these keys too. Give one of them another key, or the other side.
+            </p>
           {/if}
         </div>
 

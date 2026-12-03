@@ -1,9 +1,12 @@
-//! Quick chat's AI (Claude Code or Codex) as a child process, with its standard input and output relayed to the chat
-//! window. The output is not interpreted here; the page's chat engine (`vendor/beckwell-ai-chat`) reads it.
+//! Quick chat's AI (Claude Code, Codex or fm) as a child process, with its standard input and output relayed to the
+//! chat window. The output is not interpreted here; the page's chat engine (`vendor/beckwell-ai-chat`) reads it.
 //! Ported from Kayoiji's text pad (`textpad/src-tauri/src/agent.rs`, Cyberneura, MIT), which is based on Astragal's
 //! `agent_process.rs`.
 //!
-//! Both CLIs run for the whole conversation and exchange one JSON value per line.
+//! Claude Code and Codex run for the whole conversation and exchange one JSON value per line. fm (Apple Foundation
+//! Models, the model on the Mac) is started once per message and prints its answer as text; the conversation
+//! continues through the transcript file fm writes. fm has no tools, so there is nothing to contain: it gets the
+//! message on its standard input and nothing else from the page.
 //!
 //! What keeps the agent contained (see "Quick chat" in `docs/design.md`):
 //! - Claude Code runs with its sandbox on (it refuses to start without it), with no retry outside it, in the `default`
@@ -29,6 +32,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use flintkey_core::Os;
 use flintkey_core::chat::Provider;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -38,8 +42,16 @@ pub const CHAT: &str = "chat";
 
 /// How long a process asked to stop gets before it is killed.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the rest of a failed text process's standard error is waited for after it ended.
+const STDERR_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Apple's command, by its full path: other tools are called `fm` too, and one of them could come first on the PATH.
+const FM: &str = "/usr/bin/fm";
+/// What `fm` exits with when Apple's terms have not been agreed to on this Mac.
+const FM_NOT_AGREED: i32 = 69;
 
 const EVENT_LINE: &str = "agent_event";
+const EVENT_CHUNK: &str = "agent_chunk";
 const EVENT_STDERR: &str = "agent_stderr";
 const EVENT_EXIT: &str = "agent_exit";
 
@@ -60,7 +72,8 @@ fn claude_settings() -> String {
 
 struct Process {
     child: Child,
-    stdin: Arc<Mutex<ChildStdin>>,
+    /// `None` for fm: its message is written when it starts, and its input is closed.
+    stdin: Option<Arc<Mutex<ChildStdin>>>,
     /// What the page may write to it (see [`checked_line`]).
     policy: Policy,
 }
@@ -74,6 +87,25 @@ enum Policy {
     Codex {
         model: String,
     },
+    /// fm: the page writes nothing to it.
+    Fm,
+}
+
+/// How a process's standard output is read.
+enum Output {
+    /// One JSON value per line. Standard error goes to the window as it arrives.
+    Lines,
+    /// The answer as text. Standard error goes to the window only if the process fails.
+    Text,
+}
+
+impl Output {
+    fn of(policy: &Policy) -> Output {
+        match policy {
+            Policy::Fm => Output::Text,
+            Policy::Claude | Policy::Codex { .. } => Output::Lines,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -89,11 +121,22 @@ struct Processes {
     /// Ids the page asked to stop. The start and the stop arrive separately, and the stop may come first; a start
     /// arriving after its stop is refused (ids are never reused).
     stopped: HashSet<u32>,
+    /// Where fm's transcripts are kept while the app runs: one file per conversation, removed when the conversation
+    /// is stopped (New chat), when the chat is reset and when the app quits.
+    transcripts: PathBuf,
+    /// The fm conversations begun since the last reset. A message for any other number is refused.
+    conversations: HashSet<u32>,
 }
 
 /// The running agent processes, shared with the threads that read their output.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Agents(Arc<Mutex<Processes>>);
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self::with_transcripts(std::env::temp_dir().join(format!("flintkey-chat-{}", std::process::id())))
+    }
+}
 
 /// What a child process wrote, and its end. Handed to the page as an event of the same name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +145,11 @@ enum Event {
     Line {
         id: u32,
         line: String,
+    },
+    /// More of the text on standard output.
+    Chunk {
+        id: u32,
+        text: String,
     },
     Stderr {
         id: u32,
@@ -122,6 +170,12 @@ struct Line {
 }
 
 #[derive(Clone, Serialize)]
+struct Chunk {
+    id: u32,
+    text: String,
+}
+
+#[derive(Clone, Serialize)]
 struct Exit {
     id: u32,
     code: Option<i32>,
@@ -133,6 +187,7 @@ fn window_sink(app: &AppHandle) -> Sink {
     Arc::new(move |event| {
         let _ = match event {
             Event::Line { id, line } => app.emit_to(CHAT, EVENT_LINE, Line { id, line }),
+            Event::Chunk { id, text } => app.emit_to(CHAT, EVENT_CHUNK, Chunk { id, text }),
             Event::Stderr { id, line } => app.emit_to(CHAT, EVENT_STDERR, Line { id, line }),
             Event::Exit { id, code } => app.emit_to(CHAT, EVENT_EXIT, Exit { id, code }),
         };
@@ -227,12 +282,77 @@ impl Agents {
         for handle in handles {
             let _ = handle.join();
         }
+        let _ = fs::remove_dir_all(self.transcripts());
     }
 
-    /// Stops every running process. Called when a new quick chat begins and when the chat window is closed.
+    fn with_transcripts(transcripts: PathBuf) -> Self {
+        Self(Arc::new(Mutex::new(Processes {
+            transcripts,
+            ..Processes::default()
+        })))
+    }
+
+    fn transcripts(&self) -> PathBuf {
+        self.0.lock().expect("agent lock").transcripts.clone()
+    }
+
+    /// The command that answers one message of fm conversation `conversation` as process `turn`, continuing from the
+    /// conversation's transcript when it has one, and the file fm saves this turn's transcript to. That file becomes
+    /// the conversation's only through [`Agents::finish_turn`], so an answer that was stopped or failed is never
+    /// continued from, even if fm got to save it. fm leads a process group of its own on Unix, like the agents, so
+    /// stopping it works the same way.
+    fn fm_command(
+        &self,
+        program: &str,
+        model: &str,
+        conversation: u32,
+        turn: u32,
+    ) -> Result<(Command, PathBuf), String> {
+        let folder = {
+            let processes = self.0.lock().expect("agent lock");
+            if !processes.conversations.contains(&conversation) {
+                return Err("This conversation is over; use New chat".to_string());
+            }
+            processes.transcripts.clone()
+        };
+        fs::create_dir_all(&folder).map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
+        let transcript = transcript_of(&folder, conversation);
+        let saved = folder.join(format!("{conversation}.turn-{turn}.json"));
+        let mut command = Command::new(program);
+        command
+            .args(fm_arguments(
+                model,
+                &saved,
+                transcript.exists().then_some(transcript.as_path()),
+            ))
+            .current_dir(&folder);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        Ok((command, saved))
+    }
+
+    /// An fm process ended by itself with `code`: what it saved to `saved` becomes the transcript of `conversation`
+    /// when it succeeded and the conversation is still going; otherwise it is thrown away.
+    fn finish_turn(&self, conversation: u32, saved: &Path, code: Option<i32>) {
+        let processes = self.0.lock().expect("agent lock");
+        let kept = code == Some(0)
+            && processes.conversations.contains(&conversation)
+            && fs::rename(saved, transcript_of(&processes.transcripts, conversation)).is_ok();
+        if !kept {
+            let _ = fs::remove_file(saved);
+        }
+    }
+
+    /// Stops every running process and forgets fm's conversations. Called when a new quick chat begins and when the
+    /// chat window is closed.
     pub fn reset(&self) -> Reset {
         let mut processes = self.0.lock().expect("agent lock");
         stop_all(&mut processes);
+        processes.conversations.clear();
+        let _ = fs::remove_dir_all(&processes.transcripts);
         Reset {
             highest_id: processes.highest_id,
             generation: processes.generation,
@@ -245,9 +365,10 @@ impl Agents {
             processes
                 .map
                 .get(&id)
-                .map(|process| (Arc::clone(&process.stdin), process.policy.clone()))
+                .map(|process| (process.stdin.clone(), process.policy.clone()))
                 .ok_or(format!("agent process {id} not found"))?
         };
+        let stdin = stdin.ok_or("This AI takes its message when it starts, not afterwards")?;
         let line = checked_line(&policy, line)?;
         let mut stdin = stdin.lock().expect("stdin lock");
         stdin
@@ -268,6 +389,15 @@ impl Agents {
         processes.highest_id = processes.highest_id.max(id);
         if let Some(process) = processes.map.remove(&id) {
             terminate(&mut processes, process);
+        }
+        // An fm conversation that is over is forgotten: its transcript, and whatever its turns saved.
+        if processes.conversations.remove(&id) {
+            let prefix = format!("{id}.");
+            for entry in fs::read_dir(&processes.transcripts).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
         }
     }
 }
@@ -305,6 +435,7 @@ fn checked_line(policy: &Policy, line: &str) -> Result<String, String> {
         return refused("not a JSON object");
     };
     match policy {
+        Policy::Fm => return refused("fm takes its message when it starts, and nothing after"),
         Policy::Codex { model } => {
             if let Some(method) = message.get("method") {
                 let Some(method) = method.as_str().filter(|method| CODEX_METHODS.contains(method)) else {
@@ -374,6 +505,45 @@ fn strip_ansi(text: &str) -> String {
         }
     }
     plain
+}
+
+/// Joins a UTF-8 character split between two reads before handing the text on.
+#[derive(Default)]
+struct Utf8Chunks {
+    pending: Vec<u8>,
+}
+
+impl Utf8Chunks {
+    fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let complete = match std::str::from_utf8(&self.pending) {
+            Ok(_) => self.pending.len(),
+            // The end is cut in the middle of a character: wait for the rest.
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            // An invalid byte in the middle: waiting will not mend it, so it is replaced.
+            Err(_) => self.pending.len(),
+        };
+        let text = String::from_utf8_lossy(&self.pending[..complete]).into_owned();
+        self.pending.drain(..complete);
+        text
+    }
+}
+
+/// Reads text as it arrives, in pieces that never split a character.
+fn for_each_chunk(mut reader: impl Read, mut on_chunk: impl FnMut(String)) {
+    let mut chunks = Utf8Chunks::default();
+    let mut buffer = [0u8; 4096];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                let text = chunks.push(&buffer[..read]);
+                if !text.is_empty() {
+                    on_chunk(text);
+                }
+            }
+        }
+    }
 }
 
 /// Reads line by line. A line with invalid UTF-8 is repaired on its own instead of stopping the relay.
@@ -606,13 +776,49 @@ fn with_env(vars: &[(String, String)], arguments: &[String]) -> Vec<String> {
     out
 }
 
-/// Whether the CLI can run contained on this OS. Claude Code's sandbox (which it is told to require) is not available
-/// on Windows.
-fn check_supported(provider: Provider, windows: bool) -> Result<(), String> {
-    if windows && provider == Provider::Claude {
+/// Whether the CLI can run (contained) on this OS. Claude Code's sandbox (which it is told to require) is not available
+/// on Windows, and fm is a command of macOS.
+fn check_supported(provider: Provider, os: Os) -> Result<(), String> {
+    if os == Os::Windows && provider == Provider::Claude {
         return Err("Claude Code's sandbox is not available on Windows; use `provider: codex`".to_string());
     }
+    if !provider.runs_on(os) {
+        return Err(
+            "fm (Apple Foundation Models) is a command of macOS 27 and later; choose another `provider`".to_string(),
+        );
+    }
     Ok(())
+}
+
+fn transcript_of(folder: &Path, conversation: u32) -> PathBuf {
+    folder.join(format!("{conversation}.json"))
+}
+
+/// The arguments of one `fm respond`. The message goes through standard input: given a prompt argument as well, fm
+/// drops its input without a word. `save`: where fm writes the transcript when it has answered. `resume`: the
+/// transcript to continue from, when the conversation has one.
+fn fm_arguments(model: &str, save: &Path, resume: Option<&Path>) -> Vec<String> {
+    let mut arguments = vec!["respond".to_string()];
+    if !model.is_empty() {
+        arguments.extend(["--model".to_string(), model.to_string()]);
+    }
+    arguments.extend(["--save-transcript".to_string(), save.to_string_lossy().into_owned()]);
+    if let Some(resume) = resume {
+        arguments.extend(["--resume".to_string(), resume.to_string_lossy().into_owned()]);
+    }
+    arguments
+}
+
+/// `sink`, with the end of an fm turn settling what the turn saved ([`Agents::finish_turn`]) before the window hears
+/// of it, so the next message already continues from it.
+fn fm_sink(agents: &Agents, conversation: u32, saved: PathBuf, sink: Sink) -> Sink {
+    let agents = agents.clone();
+    Arc::new(move |event| {
+        if let Event::Exit { code, .. } = &event {
+            agents.finish_turn(conversation, &saved, *code);
+        }
+        sink(event);
+    })
 }
 
 /// The user's login shell.
@@ -686,22 +892,46 @@ fn agent_command(cwd: &Path, arguments: &[String], vars: &[(String, String)]) ->
 }
 
 impl Agents {
-    /// Starts a child process, puts it in the list and begins relaying its output.
-    fn launch(&self, id: u32, generation: u64, mut command: Command, policy: Policy, sink: Sink) -> Result<(), String> {
+    /// Takes `id` for a conversation that has no process of its own (fm's), with the same checks a start gets.
+    fn claim(&self, id: u32, generation: u64) -> Result<(), String> {
+        let mut processes = self.0.lock().expect("agent lock");
+        Self::accept(&mut processes, id, generation)?;
+        processes.conversations.insert(id);
+        Ok(())
+    }
+
+    /// Whether a process (or conversation) numbered `id` may start now. Marks the id as used.
+    fn accept(processes: &mut Processes, id: u32, generation: u64) -> Result<(), String> {
+        if generation != processes.generation {
+            return Err("The chat was started again".into());
+        }
+        if processes.map.contains_key(&id) {
+            return Err(format!("agent process {id} already exists"));
+        }
+        if processes.stopped.contains(&id) {
+            return Err("Stopped before it started".into());
+        }
+        processes.highest_id = processes.highest_id.max(id);
+        Ok(())
+    }
+
+    /// Starts a child process, puts it in the list and begins relaying its output. With `input`, that text is written
+    /// to its standard input, which is then closed.
+    fn launch(
+        &self,
+        id: u32,
+        generation: u64,
+        mut command: Command,
+        policy: Policy,
+        input: Option<String>,
+        sink: Sink,
+    ) -> Result<(), String> {
+        let output = Output::of(&policy);
         // Hold the lock from checking the generation until the process is in the list: a stop-all running in between
         // would not find it.
-        let (stdout, stderr) = {
+        let (stdin, stdout, stderr) = {
             let mut processes = self.0.lock().expect("agent lock");
-            if generation != processes.generation {
-                return Err("The chat was started again".into());
-            }
-            if processes.map.contains_key(&id) {
-                return Err(format!("agent process {id} already exists"));
-            }
-            if processes.stopped.contains(&id) {
-                return Err("Stopped before it started".into());
-            }
-            processes.highest_id = processes.highest_id.max(id);
+            Self::accept(&mut processes, id, generation)?;
             let mut child = command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -715,30 +945,48 @@ impl Agents {
                 reap(child);
                 return Err("Could not open the AI's standard input and output".into());
             };
+            let stdin = Arc::new(Mutex::new(stdin));
             processes.map.insert(
                 id,
                 Process {
                     child,
-                    stdin: Arc::new(Mutex::new(stdin)),
+                    stdin: input.is_none().then(|| Arc::clone(&stdin)),
                     policy,
                 },
             );
-            (stdout, stderr)
+            (stdin, stdout, stderr)
         };
 
+        if let Some(input) = input {
+            // Dropping `stdin` when written closes it; until then the process waits for the end of its input.
+            thread::spawn(move || {
+                let mut stdin = stdin.lock().expect("stdin lock");
+                let _ = stdin.write_all(input.as_bytes());
+            });
+        }
+
+        let live = matches!(output, Output::Lines);
         let report = Arc::clone(&sink);
+        let (keep, kept) = std::sync::mpsc::channel();
         thread::spawn(move || {
             for_each_line(stderr, |line| {
-                report(Event::Stderr {
-                    id,
-                    line: strip_ansi(&line),
-                })
+                if live {
+                    report(Event::Stderr {
+                        id,
+                        line: strip_ansi(&line),
+                    });
+                } else {
+                    let _ = keep.send(line);
+                }
             });
         });
 
         let processes = Arc::clone(&self.0);
         thread::spawn(move || {
-            for_each_line(stdout, |line| sink(Event::Line { id, line }));
+            match output {
+                Output::Lines => for_each_line(stdout, |line| sink(Event::Line { id, line })),
+                Output::Text => for_each_chunk(stdout, |text| sink(Event::Chunk { id, text })),
+            }
             // The process may still run after closing its standard output. Keep it in the list (so it can be stopped)
             // until it has ended, and end it from here after the grace period. Standard error is not waited for: a
             // grandchild may hold it open.
@@ -773,6 +1021,27 @@ impl Agents {
                 drop(processes);
                 thread::sleep(Duration::from_millis(50));
             };
+            // What a text process wrote to standard error is shown only when it failed. For the JSON processes it
+            // went out as it arrived, and the end of their standard error is not waited for (a grandchild may hold it
+            // open).
+            if !live && code != Some(0) {
+                // Bounded: something the process started may hold its standard error open after it ended.
+                let deadline = Instant::now() + STDERR_TIMEOUT;
+                while let Ok(line) = kept.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    sink(Event::Stderr {
+                        id,
+                        line: strip_ansi(&line),
+                    });
+                }
+                if code == Some(FM_NOT_AGREED) {
+                    sink(Event::Stderr {
+                        id,
+                        line:
+                            "fm needs Apple's terms agreed to on this Mac first: run `sudo fm license` in a terminal."
+                                .to_string(),
+                    });
+                }
+            }
             sink(Event::Exit { id, code });
         });
         Ok(())
@@ -806,23 +1075,39 @@ pub struct Started {
     inherit: bool,
 }
 
-/// Starts Claude Code or Codex as `quick_chat` in the settings says now: the CLI, the model, the folder and whether the
-/// user's own CLI settings are loaded all come from there, never from the page.
-#[tauri::command]
-pub async fn agent_start(app: AppHandle, id: u32, generation: u64) -> Result<Started, String> {
-    let state = app.state::<crate::AppState>();
-    let chat = state
+/// `quick_chat` as the settings say now.
+fn chat_settings(app: &AppHandle) -> Result<flintkey_core::chat::QuickChat, String> {
+    app.state::<crate::AppState>()
         .session
         .lock()
         .unwrap()
         .settings()
         .quick_chat
         .clone()
-        .ok_or_else(|| "Quick chat is not set up in settings.yaml".to_string())?;
-    check_supported(chat.provider, cfg!(windows))?;
-    let cwd = working_directory(chat.directory.as_deref(), &state.home, &state.state_dir)?;
+        .ok_or_else(|| "Quick chat is not set up in settings.yaml".to_string())
+}
+
+/// Starts Claude Code or Codex as `quick_chat` in the settings says now: the CLI, the model, the folder and whether the
+/// user's own CLI settings are loaded all come from there, never from the page. For fm no process starts here: each
+/// message starts one ([`agent_respond`]), and `id` numbers the conversation.
+#[tauri::command]
+pub async fn agent_start(app: AppHandle, id: u32, generation: u64) -> Result<Started, String> {
+    let state = app.state::<crate::AppState>();
+    let chat = chat_settings(&app)?;
+    check_supported(chat.provider, Os::current())?;
     let model = chat.model.trim().to_string();
+    if chat.provider == Provider::Fm {
+        app.state::<Agents>().claim(id, generation)?;
+        return Ok(Started {
+            provider: chat.provider,
+            model,
+            // fm has no settings of the user's to load.
+            inherit: false,
+        });
+    }
+    let cwd = working_directory(chat.directory.as_deref(), &state.home, &state.state_dir)?;
     let (arguments, vars, policy) = match chat.provider {
+        Provider::Fm => unreachable!("answered above"),
         Provider::Claude => (claude_arguments(&model, chat.inherit), Vec::new(), Policy::Claude),
         Provider::Codex => {
             let policy = Policy::Codex { model: model.clone() };
@@ -838,12 +1123,40 @@ pub async fn agent_start(app: AppHandle, id: u32, generation: u64) -> Result<Sta
     };
     let command = agent_command(&cwd, &arguments, &vars);
     app.state::<Agents>()
-        .launch(id, generation, command, policy, window_sink(&app))?;
+        .launch(id, generation, command, policy, None, window_sink(&app))?;
     Ok(Started {
         provider: chat.provider,
         model,
         inherit: chat.inherit,
     })
+}
+
+/// Sends one message to fm: starts `fm respond` as process `id`, with `prompt` on its standard input. The answer
+/// arrives as `agent_chunk` events and ends with `agent_exit`. Messages with the same `conversation` continue one
+/// conversation, which must have been begun with [`agent_start`] and not stopped since. Refused unless the settings
+/// say `provider: fm` now; the model comes from there too.
+#[tauri::command]
+pub async fn agent_respond(
+    app: AppHandle,
+    id: u32,
+    generation: u64,
+    conversation: u32,
+    prompt: String,
+) -> Result<(), String> {
+    let chat = chat_settings(&app)?;
+    if chat.provider != Provider::Fm {
+        return Err("The chat's AI was changed in the settings; use New chat".to_string());
+    }
+    check_supported(chat.provider, Os::current())?;
+    if !Path::new(FM).exists() {
+        return Err(format!(
+            "{FM} was not found. fm (Apple Foundation Models) is part of macOS 27 and later."
+        ));
+    }
+    let agents = app.state::<Agents>();
+    let (command, saved) = agents.fm_command(FM, chat.model.trim(), conversation, id)?;
+    let sink = fm_sink(&agents, conversation, saved, window_sink(&app));
+    agents.launch(id, generation, command, Policy::Fm, Some(prompt), sink)
 }
 
 /// Writes one line of JSON (built by the page) to the process's standard input.
@@ -1188,6 +1501,28 @@ mod tests {
     }
 
     #[test]
+    fn fm_takes_nothing_from_the_page_after_it_started() {
+        let user = serde_json::json!({ "type": "user", "message": { "role": "user", "content": "hi" } });
+        assert!(checked(&Policy::Fm, user).is_err());
+    }
+
+    #[test]
+    fn text_split_inside_a_character_is_joined_before_it_is_handed_on() {
+        // Arrange: "あ" is three bytes.
+        let bytes = "aあb".as_bytes();
+        let mut chunks = Utf8Chunks::default();
+
+        // Act
+        let first = chunks.push(&bytes[..2]);
+        let second = chunks.push(&bytes[2..]);
+        let invalid = Utf8Chunks::default().push(b"a\xffb");
+
+        // Assert
+        assert_eq!((first.as_str(), second.as_str()), ("a", "あb"));
+        assert_eq!(invalid, "a\u{fffd}b");
+    }
+
+    #[test]
     fn claude_permission_answers_cannot_add_rules() {
         let answer = serde_json::json!({
             "type": "control_response",
@@ -1215,12 +1550,19 @@ mod tests {
     #[test]
     fn claude_is_refused_on_windows() {
         assert!(
-            check_supported(Provider::Claude, true)
+            check_supported(Provider::Claude, Os::Windows)
                 .unwrap_err()
                 .contains("use `provider: codex`")
         );
-        assert_eq!(check_supported(Provider::Codex, true), Ok(()));
-        assert_eq!(check_supported(Provider::Claude, false), Ok(()));
+        assert_eq!(check_supported(Provider::Codex, Os::Windows), Ok(()));
+        assert_eq!(check_supported(Provider::Claude, Os::Macos), Ok(()));
+        assert_eq!(check_supported(Provider::Fm, Os::Macos), Ok(()));
+        for os in [Os::Windows, Os::Linux] {
+            assert!(
+                check_supported(Provider::Fm, os).unwrap_err().contains("macOS 27"),
+                "{os:?}"
+            );
+        }
     }
 
     #[test]
@@ -1350,7 +1692,9 @@ mod tests {
             let mut command = login_shell_command(Path::new("/bin/sh"), dir.path(), &arguments);
             command.env("CODEX_HOME", "/elsewhere");
 
-            agents.launch(1, 0, command, Policy::Claude, sink).expect("launched");
+            agents
+                .launch(1, 0, command, Policy::Claude, None, sink)
+                .expect("launched");
             let seen = wait_for(&events, exited);
 
             assert_eq!(
@@ -1368,7 +1712,7 @@ mod tests {
             let agents = Agents::default();
             let (sink, events) = collector();
             agents
-                .launch(1, 0, shell("sleep 30 & echo $!; wait"), Policy::Claude, sink)
+                .launch(1, 0, shell("sleep 30 & echo $!; wait"), Policy::Claude, None, sink)
                 .expect("launched");
             let seen = wait_for(&events, |event| matches!(event, Event::Line { .. }));
             let Some(Event::Line { line, .. }) = seen.first() else {
@@ -1399,7 +1743,9 @@ mod tests {
             let agents = Agents::default();
             let (sink, events) = collector();
             let command = login_shell_command(Path::new("/bin/sh"), dir.path(), &["cat".to_string()]);
-            agents.launch(1, 0, command, Policy::Claude, sink).expect("launched");
+            agents
+                .launch(1, 0, command, Policy::Claude, None, sink)
+                .expect("launched");
 
             // Act
             agents.write(1, r#"{"type":"user"}"#).expect("written");
@@ -1429,7 +1775,9 @@ mod tests {
             let (sink, events) = collector();
             let command = login_shell_command(Path::new("/bin/sh"), dir.path(), &["pwd".to_string()]);
 
-            agents.launch(1, 0, command, Policy::Claude, sink).expect("launched");
+            agents
+                .launch(1, 0, command, Policy::Claude, None, sink)
+                .expect("launched");
             let seen = wait_for(&events, exited);
 
             // Nothing the shell's startup files print gets in; only the command's output arrives.
@@ -1451,8 +1799,8 @@ mod tests {
             let counted = agents.0.lock().expect("agent lock").highest_id;
 
             // Act
-            let late = agents.launch(1, 0, shell("echo started"), Policy::Claude, Arc::clone(&sink));
-            let other = agents.launch(2, 0, shell("echo started"), Policy::Claude, sink);
+            let late = agents.launch(1, 0, shell("echo started"), Policy::Claude, None, Arc::clone(&sink));
+            let other = agents.launch(2, 0, shell("echo started"), Policy::Claude, None, sink);
 
             // Assert: the stopped id does not start, another does, and the stopped id counts as used.
             assert!(late.is_err());
@@ -1471,7 +1819,9 @@ mod tests {
             let (sink, events) = collector();
             let command = shell("printf '\\033[31mERROR\\033[0m tool disabled\\n' >&2");
 
-            agents.launch(1, 0, command, Policy::Claude, sink).expect("launched");
+            agents
+                .launch(1, 0, command, Policy::Claude, None, sink)
+                .expect("launched");
             let seen = wait_for(&events, exited);
 
             assert_eq!(
@@ -1493,7 +1843,9 @@ mod tests {
 
             // Act
             let started = Instant::now();
-            agents.launch(1, 0, command, Policy::Claude, sink).expect("launched");
+            agents
+                .launch(1, 0, command, Policy::Claude, None, sink)
+                .expect("launched");
             let seen = wait_for(&events, exited);
 
             // Assert: the exit arrives without waiting for the grandchild…
@@ -1521,12 +1873,12 @@ mod tests {
             let agents = Agents::default();
             let (sink, events) = collector();
             agents
-                .launch(1, 0, shell("sleep 30"), Policy::Claude, Arc::clone(&sink))
+                .launch(1, 0, shell("sleep 30"), Policy::Claude, None, Arc::clone(&sink))
                 .expect("launched");
 
             // Act: a new quick chat. A start sent for the previous one arrives late.
             let reset = agents.reset();
-            let late = agents.launch(2, 0, shell("sleep 30"), Policy::Claude, sink);
+            let late = agents.launch(2, 0, shell("sleep 30"), Policy::Claude, None, sink);
 
             // Assert
             assert_eq!((reset.highest_id, reset.generation), (1, 1));
@@ -1542,7 +1894,7 @@ mod tests {
             let (sink, _) = collector();
             let generation = agents.reset().generation;
             agents
-                .launch(1, generation, shell("cat"), Policy::Claude, sink)
+                .launch(1, generation, shell("cat"), Policy::Claude, None, sink)
                 .expect("launched");
 
             // Act: a stop sent before the reset arrives late.
@@ -1558,11 +1910,276 @@ mod tests {
         }
 
         #[test]
+        fn a_text_process_gets_its_message_on_standard_input_and_its_answer_is_relayed_as_text() {
+            // Arrange: `cat` stands in for fm. It ends only once its input is closed.
+            let agents = Agents::default();
+            let (sink, events) = collector();
+            let mut command = Command::new("/bin/cat");
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+
+            // Act
+            agents
+                .launch(1, 0, command, Policy::Fm, Some("こんにちは\nsecond line".into()), sink)
+                .expect("launched");
+            let seen = wait_for(&events, exited);
+
+            // Assert
+            let text: String = seen
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Chunk { id: 1, text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(text, "こんにちは\nsecond line");
+            assert_eq!(seen.last(), Some(&Event::Exit { id: 1, code: Some(0) }));
+            assert!(
+                !seen
+                    .iter()
+                    .any(|event| matches!(event, Event::Line { .. } | Event::Stderr { .. }))
+            );
+        }
+
+        #[test]
+        fn a_text_process_reports_its_errors_only_when_it_fails() {
+            // Arrange
+            let agents = Agents::default();
+            let (fine_sink, fine_events) = collector();
+            let (failed_sink, failed_events) = collector();
+            let (unagreed_sink, unagreed_events) = collector();
+            let launch = |id, script: &str, sink| {
+                agents
+                    .launch(id, 0, shell(script), Policy::Fm, Some(String::new()), sink)
+                    .expect("launched");
+            };
+
+            // Act
+            launch(1, "echo warning >&2; echo answer", fine_sink);
+            launch(2, "printf '\\033[31mno model\\033[0m\\n' >&2; exit 1", failed_sink);
+            launch(3, "exit 69", unagreed_sink);
+            let fine = wait_for(&fine_events, exited);
+            let failed = wait_for(&failed_events, exited);
+            let unagreed = wait_for(&unagreed_events, exited);
+
+            // Assert
+            assert_eq!(
+                fine,
+                [
+                    Event::Chunk {
+                        id: 1,
+                        text: "answer\n".into()
+                    },
+                    Event::Exit { id: 1, code: Some(0) }
+                ]
+            );
+            assert_eq!(
+                failed,
+                [
+                    Event::Stderr {
+                        id: 2,
+                        line: "no model".into()
+                    },
+                    Event::Exit { id: 2, code: Some(1) }
+                ]
+            );
+            assert!(
+                matches!(&unagreed[0], Event::Stderr { id: 3, line } if line.contains("sudo fm license")),
+                "{unagreed:?}"
+            );
+        }
+
+        #[test]
+        fn nothing_can_be_written_to_a_text_process_and_stopping_it_ends_it() {
+            // Arrange: a process that ignores its input and would run for a long time.
+            let agents = Agents::default();
+            let (sink, events) = collector();
+            agents
+                .launch(1, 0, shell("echo $$; sleep 30"), Policy::Fm, Some("hi".into()), sink)
+                .expect("launched");
+            let seen = wait_for(&events, |event| matches!(event, Event::Chunk { .. }));
+            let Some(Event::Chunk { text, .. }) = seen.first() else {
+                panic!("unexpected events: {seen:?}");
+            };
+            let pid: libc::pid_t = text.trim().parse().expect("a process id");
+
+            // Act
+            let written = agents.write(1, r#"{"type":"user"}"#);
+            agents.stop(1, 0);
+            agents.stop_all_and_wait();
+
+            // Assert
+            assert!(written.is_err());
+            // SAFETY: signal 0 only asks whether the process exists.
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "the process is still running");
+        }
+
+        fn arguments(command: &Command) -> Vec<String> {
+            command
+                .get_args()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect()
+        }
+
+        #[test]
+        fn fm_continues_a_conversation_only_from_turns_that_succeeded() {
+            // Arrange
+            let dir = tempfile::tempdir().expect("temp dir");
+            let folder = dir.path().join("transcripts");
+            let agents = Agents::with_transcripts(folder.clone());
+            agents.claim(7, 0).expect("claimed");
+            let path = |name: &str| folder.join(name).to_string_lossy().into_owned();
+
+            // Act: a first turn that succeeds, a second that fails after fm saved it, then a third.
+            let (first, first_saved) = agents.fm_command("fm", "system", 7, 8).expect("command");
+            fs::write(&first_saved, "first").expect("saved");
+            agents.finish_turn(7, &first_saved, Some(0));
+            let (second, second_saved) = agents.fm_command("fm", "system", 7, 9).expect("command");
+            fs::write(&second_saved, "second").expect("saved");
+            agents.finish_turn(7, &second_saved, Some(1));
+            let (third, _) = agents.fm_command("fm", "", 7, 10).expect("command");
+
+            // Assert
+            assert_eq!(
+                arguments(&first),
+                [
+                    "respond",
+                    "--model",
+                    "system",
+                    "--save-transcript",
+                    &path("7.turn-8.json")
+                ]
+            );
+            assert_eq!(
+                arguments(&second),
+                [
+                    "respond",
+                    "--model",
+                    "system",
+                    "--save-transcript",
+                    &path("7.turn-9.json"),
+                    "--resume",
+                    &path("7.json")
+                ]
+            );
+            assert_eq!(
+                arguments(&third),
+                [
+                    "respond",
+                    "--save-transcript",
+                    &path("7.turn-10.json"),
+                    "--resume",
+                    &path("7.json")
+                ]
+            );
+            assert_eq!(fs::read_to_string(folder.join("7.json")).expect("transcript"), "first");
+            assert!(!second_saved.exists(), "what a failed turn saved is thrown away");
+        }
+
+        #[test]
+        fn a_stopped_fm_conversation_is_forgotten_and_takes_no_more_messages() {
+            // Arrange: two conversations with a transcript each, and a turn of the first still running.
+            let dir = tempfile::tempdir().expect("temp dir");
+            let folder = dir.path().join("transcripts");
+            let agents = Agents::with_transcripts(folder.clone());
+            agents.claim(7, 0).expect("claimed");
+            agents.claim(70, 0).expect("claimed");
+            for conversation in [7, 70] {
+                let (_, saved) = agents
+                    .fm_command("fm", "system", conversation, 100 + conversation)
+                    .expect("command");
+                fs::write(&saved, "saved").expect("saved");
+                agents.finish_turn(conversation, &saved, Some(0));
+            }
+            let (_, running) = agents.fm_command("fm", "system", 7, 8).expect("command");
+            fs::write(&running, "late").expect("saved");
+
+            // Act: New chat stops conversation 7; its running turn then ends successfully.
+            agents.stop(7, 0);
+            agents.finish_turn(7, &running, Some(0));
+            let after_stop = agents.fm_command("fm", "system", 7, 9);
+            let never_begun = agents.fm_command("fm", "system", 8, 9);
+
+            // Assert
+            let left: Vec<String> = fs::read_dir(&folder)
+                .expect("folder")
+                .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(left, ["70.json"]);
+            assert!(after_stop.is_err());
+            assert!(never_begun.is_err());
+
+            // A reset forgets the rest.
+            agents.reset();
+            assert!(!folder.exists());
+            assert!(agents.fm_command("fm", "system", 70, 9).is_err());
+        }
+
+        #[test]
+        fn a_conversation_without_a_process_is_numbered_like_one() {
+            // Arrange
+            let agents = Agents::default();
+
+            // Act
+            let claimed = agents.claim(3, 0);
+            let stale = agents.claim(4, 5);
+            agents.stop(6, 0);
+            let stopped_first = agents.claim(6, 0);
+
+            // Assert
+            assert_eq!(claimed, Ok(()));
+            assert!(stale.is_err());
+            assert!(stopped_first.is_err());
+            assert_eq!(agents.reset().highest_id, 6);
+        }
+
+        /// Runs Apple's model: the second message must continue from the first.
+        #[test]
+        #[ignore = "runs Apple's on-device model through the fm command"]
+        fn the_real_fm_continues_the_conversation_from_its_transcript() {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let agents = Agents::with_transcripts(dir.path().join("transcripts"));
+            agents.claim(7, 0).expect("claimed");
+            let ask = |id: u32, prompt: &str| -> String {
+                let (sink, events) = collector();
+                let (command, saved) = agents.fm_command(FM, "system", 7, id).expect("command");
+                agents
+                    .launch(
+                        id,
+                        0,
+                        command,
+                        Policy::Fm,
+                        Some(prompt.into()),
+                        fm_sink(&agents, 7, saved, sink),
+                    )
+                    .expect("launched");
+                let seen = wait_for(&events, exited);
+                assert_eq!(seen.last(), Some(&Event::Exit { id, code: Some(0) }), "{seen:?}");
+                seen.iter()
+                    .filter_map(|event| match event {
+                        Event::Chunk { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+
+            let first = ask(8, "Remember this word: flintstone. Answer with OK only.");
+            let second = ask(9, "Which word did I ask you to remember? Answer with the word only.");
+
+            assert!(!first.is_empty());
+            assert!(second.to_lowercase().contains("flintstone"), "{second}");
+            agents.stop_all_and_wait();
+            assert!(
+                !dir.path().join("transcripts").exists(),
+                "the transcripts are removed on quit"
+            );
+        }
+
+        #[test]
         fn quitting_does_not_wait_for_a_process_that_ignores_the_request_to_stop() {
             let agents = Agents::default();
             let (sink, _) = collector();
             agents
-                .launch(1, 0, shell("trap '' TERM; sleep 30"), Policy::Claude, sink)
+                .launch(1, 0, shell("trap '' TERM; sleep 30"), Policy::Claude, None, sink)
                 .expect("launched");
             // Let the trap take effect.
             thread::sleep(Duration::from_millis(300));

@@ -11,8 +11,9 @@ function pageOf(form: SettingsForm, source = 'hotkey: alt+space\n'): SettingsPag
     os: 'macos',
     readable: true,
     providers: [
-      { name: 'claude', label: 'Claude Code', default_model: 'claude-default' },
-      { name: 'codex', label: 'Codex', default_model: 'codex-default' },
+      { name: 'claude', label: 'Claude Code', default_model: 'claude-default', agent: true, available: true },
+      { name: 'codex', label: 'Codex', default_model: 'codex-default', agent: true, available: true },
+      { name: 'fm', label: 'Apple Foundation Models', default_model: 'system', agent: false, available: true },
     ],
     languages: [],
     chat_directory: '/state/chat',
@@ -167,6 +168,26 @@ describe('SettingsState', () => {
     // Assert
     expect(translateOff).toBe(false);
     expect(settings.sameModifier).toBe(true);
+  });
+
+  it('warns when one way of holding the keys would start both quick features, and not when the sides differ', async () => {
+    // Arrange
+    const { settings } = setup();
+    await settings.load();
+    settings.form.quick_translate.enabled = true;
+    const overlapping = (translate: string, chat: string) => {
+      settings.form.quick_translate.modifier = translate;
+      settings.form.quick_chat.modifier = chat;
+      return settings.sameModifier;
+    };
+
+    // Act / Assert
+    expect(overlapping('right-alt', 'alt')).toBe(true);
+    expect(overlapping('shift+meta', 'shift+left-meta')).toBe(true);
+    expect(overlapping('right-alt', 'left-alt')).toBe(false);
+    expect(overlapping('alt', 'alt+shift')).toBe(false);
+    // Nothing chosen yet for one of them: the save says so; there is no overlap to warn about.
+    expect(overlapping('', 'meta')).toBe(false);
   });
 
   it("moves a model at its agent's default to the new agent's default, and leaves a chosen model alone", async () => {

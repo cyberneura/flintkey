@@ -2,6 +2,7 @@
 // questions. The window (ChatWindow.svelte) shows this state and calls these operations. Ported from Kayoiji's text
 // pad chat (Cyberneura, MIT).
 import { createProtocol, type Provider } from './agents';
+import { createFmProtocol, type FmProtocol } from '$ai-chat/fm.ts';
 import type {
   ChatHost,
   ChatProtocol,
@@ -16,6 +17,7 @@ export type { Provider };
 export const PROVIDER_LABELS: Record<Provider, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
+  fm: 'Apple Foundation Models',
 };
 
 /** What `chat_session` returns: the settings of `quick_chat`, and the text of a quick chat that has just begun. */
@@ -39,8 +41,13 @@ export interface Started {
 export interface AgentIo {
   /** Stops every process and returns the numbers to continue from. */
   reset(): Promise<{ highestId: number; generation: number }>;
-  /** Starts the CLI as the settings say; the page does not choose the CLI, the model or `inherit`. */
+  /**
+   * Starts the CLI as the settings say; the page does not choose the CLI, the model or `inherit`. For fm no process
+   * starts: `id` numbers the conversation, and each message starts a process with [`respond`].
+   */
   start(id: number, generation: number): Promise<Started>;
+  /** Sends one message of fm conversation `conversation`, as process `id`. The answer arrives as chunks, then an exit. */
+  respond(id: number, generation: number, conversation: number, prompt: string): Promise<void>;
   write(id: number, line: string): Promise<void>;
   stop(id: number, generation: number): Promise<void>;
 }
@@ -80,8 +87,13 @@ export class Chat {
   private begins = 0;
   /** Times a message was sent. Ties a stop to the turn it was pressed in. */
   private turns = 0;
-  /** The id of the current process. */
+  /** The id of the current process. For fm, which has a process per message, the number of the conversation. */
   private conversation: number | null = null;
+  /** The id of the fm process that is answering. */
+  private turn: number | null = null;
+  /** Ends the current fm turn (set while the chat runs fm). */
+  private fmExit: ((code: number | null) => void) | null = null;
+  private fm: FmProtocol | null = null;
   /** The conversation was stopped. Output arriving after that is dropped. */
   private stopped = false;
   private protocol: ChatProtocol | null = null;
@@ -158,10 +170,11 @@ export class Chat {
     this.starting = true;
     // A quick chat that begins (or a close) while this waits takes over; this must not start a second process.
     const token = this.begins;
-    const running = this.conversation;
+    // An fm conversation's number is not a process; stopping an id that is not running does nothing.
+    const running = [this.conversation, this.turn].filter((id): id is number => id !== null);
     this.halt();
     try {
-      if (running !== null) await this.io.stop(running, this.generation);
+      for (const id of running) await this.io.stop(id, this.generation);
     } catch (cause) {
       if (token !== this.begins) return;
       this.starting = false;
@@ -258,11 +271,23 @@ export class Chat {
     this.revision++;
   }
 
+  /** More of the answer fm wrote to standard output. */
+  chunk(id: number, text: string): void {
+    if (id !== this.turn || this.stopped) return;
+    this.fm?.handleChunk(text);
+    this.revision++;
+  }
+
   stderr(id: number, line: string): void {
-    if (id === this.conversation && !this.stopped) this.note(line, true);
+    if ((id === this.conversation || id === this.turn) && !this.stopped) this.note(line, true);
   }
 
   exit(id: number, code: number | null): void {
+    if (id === this.turn && !this.stopped) {
+      this.turn = null;
+      this.fmExit?.(code);
+      return;
+    }
     if (id !== this.conversation || this.stopped) return;
     this.ready = false;
     this.busy = false;
@@ -279,7 +304,10 @@ export class Chat {
     this.ready = false;
     this.busy = false;
     this.conversation = null;
+    this.turn = null;
     this.protocol = null;
+    this.fm = null;
+    this.fmExit = null;
   }
 
   private note(text: string, error = false): void {
@@ -296,6 +324,8 @@ export class Chat {
     // A restarted process has another id. Late calls for an earlier process must not change the current state.
     const live = () => this.conversation === id && !this.stopped;
     const chat = this;
+    // The engine's own notes are dropped while this is set, where the page writes its own instead.
+    let muted = false;
     // Writes reach Rust one at a time, in the order asked. Handed over together, they can arrive reordered (the next
     // message before a stop, for instance).
     let writing: Promise<unknown> = Promise.resolve();
@@ -324,7 +354,7 @@ export class Chat {
         this.revision++;
       },
       note: (text, level) => {
-        if (live()) this.note(text, level === 'error');
+        if (live() && !muted) this.note(text, level === 'error');
       },
       scrollToBottom: () => {
         this.revision++;
@@ -352,7 +382,7 @@ export class Chat {
       setSession: (session) => {
         if (!live()) return;
         this.sessionId = session?.sessionId || null;
-        if (session) this.note([session.model, session.detail].filter(Boolean).join(' · '));
+        if (session && !muted) this.note([session.model, session.detail].filter(Boolean).join(' · '));
       },
       setUsage: (usage) => {
         if (live()) this.usage = usage ?? '';
@@ -386,6 +416,45 @@ export class Chat {
       this.provider = started.provider;
       this.model = started.model;
       this.inherit = started.inherit;
+      if (started.provider === 'fm') {
+        const fm = createFmProtocol(host, {
+          respond: async (prompt) => {
+            const turn = ++this.nextId;
+            this.turn = turn;
+            try {
+              await this.io.respond(turn, this.generation, id, prompt);
+              return live();
+            } catch (cause) {
+              // Stopped while it was starting: Rust refuses the start, which is not an error to show.
+              if (live() && this.turn === turn) {
+                this.turn = null;
+                this.note(String(cause), true);
+              }
+              return false;
+            }
+          },
+          stop: async () => {
+            const turn = this.turn;
+            this.turn = null;
+            if (turn !== null) await this.io.stop(turn, this.generation);
+          },
+        });
+        this.fm = fm;
+        this.protocol = fm;
+        // The engine words these two for another app; this one says them itself.
+        this.fmExit = (code) => {
+          muted = true;
+          fm.handleExit(code);
+          muted = false;
+          if (code !== 0 && live()) this.note(`fm failed (exit code ${code ?? 'unknown'}).`, true);
+          this.revision++;
+        };
+        this.note('Apple Foundation Models · runs on this Mac, without tools');
+        muted = true;
+        fm.start();
+        muted = false;
+        return;
+      }
       const protocol = createProtocol(started.provider, host, {
         resume,
         // After a restart the conversation is still on the screen.

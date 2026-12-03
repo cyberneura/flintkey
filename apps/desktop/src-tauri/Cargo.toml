@@ -21,6 +21,8 @@ toml = "1.2"
 # macos-private-api: needed for the transparent window behind the rounded panel.
 tauri = { version = "2.12", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-autostart = "2"
+# The folder picker of the settings window.
+tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-global-shortcut = "2.3"
 tauri-plugin-single-instance = "2.4"
 

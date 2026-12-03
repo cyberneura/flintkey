@@ -2,6 +2,7 @@
 //! plans runs.
 
 use flintkey_core::apps::{self, InstalledApp};
+use flintkey_core::builtin;
 use flintkey_core::calc;
 use flintkey_core::icon::{self, ICONS_FILE, IconConfig, IconSource};
 use flintkey_core::launch::{self, Machine, Plan, Process};
@@ -26,7 +27,8 @@ pub struct Row {
     pub title: String,
     pub keywords: Vec<String>,
     pub hotkey: Option<String>,
-    /// `url` / `app` / `script` / `terminal`, or `calc` for the calculator's answer.
+    /// `url` / `app` / `script` / `terminal`, `calc` for the calculator's answer, or `flintkey` for a command of
+    /// Flintkey itself.
     pub kind: &'static str,
     /// One line describing what happens (URL, app name, command).
     pub detail: String,
@@ -110,7 +112,8 @@ pub struct Session {
     icon_problems: Vec<String>,
     app_folders: Vec<PathBuf>,
     apps: Vec<InstalledApp>,
-    /// Built-in commands for the OS (`flintkey_core::system`).
+    /// Built-in commands: Flintkey's own (`flintkey_core::builtin`), then those for the OS
+    /// (`flintkey_core::system`).
     system: Vec<StoredCommand>,
     /// `commands`, then the built-in commands, then the installed apps no command already opens. What is searched
     /// and run.
@@ -164,11 +167,10 @@ impl Session {
         } else {
             Vec::new()
         };
-        let system = if os == Os::Macos {
-            flintkey_core::system::macos_commands(Path::exists)
-        } else {
-            Vec::new()
-        };
+        let mut system = builtin::commands();
+        if os == Os::Macos {
+            system.extend(flintkey_core::system::macos_commands(Path::exists));
+        }
         Self {
             store: Store::new(config_dir),
             usage_path: state_dir.join(USAGE_FILE),
@@ -362,7 +364,12 @@ impl Session {
                 },
             })
             .collect::<Vec<_>>();
-        self.entries = self.commands.iter().chain(&self.system).cloned().chain(found).collect();
+        // A command file given a built-in command's id by hand (a file name with `:`) takes its place.
+        let system = self
+            .system
+            .iter()
+            .filter(|built_in| self.commands.iter().all(|stored| stored.id != built_in.id));
+        self.entries = self.commands.iter().chain(system).cloned().chain(found).collect();
         let mut problems = Vec::new();
         self.entry_icons = self
             .entries
@@ -440,7 +447,7 @@ impl Session {
             .rank(&self.entries, &self.usage, query)
             .into_iter()
             .filter(|&index| !empty || index < commands)
-            .map(|index| row(&self.entries[index], &self.entry_icons[index]))
+            .map(|index| row(&self.entries[index], &self.entry_icons[index], index < commands))
             .collect();
         if let Some(answer) = calc::evaluate(query).filter(|_| self.answers_calculations()) {
             // A keyword typed exactly keeps the first row, so Enter still runs that command.
@@ -476,6 +483,9 @@ impl Session {
     /// Plans how to run command `id` with the values typed after its keyword in `typed` (the launcher's input). Does
     /// not touch secrets.
     pub fn plan(&self, id: &str, typed: &str, shell: Option<&str>, path: Option<&str>) -> Result<Plan, String> {
+        if self.own_request(id, typed).is_some() {
+            return Err(format!("`{id}` is done by Flintkey itself; it launches nothing"));
+        }
         let stored = self.entry(id)?;
         let command = &stored.command;
         let values = params::after_keyword(&command.keywords, typed)
@@ -488,6 +498,16 @@ impl Session {
             params::Shell::of(self.os, shell),
         )?;
         launch::plan(&action, &self.machine(shell, path)).map_err(|error| error.to_string())
+    }
+
+    /// What command `id` asks Flintkey itself to do, when it is one of Flintkey's own built-in commands
+    /// ([`builtin`]); `typed` is the launcher's input. `None` for every other command, including a command file that
+    /// was given such an id by hand.
+    pub fn own_request(&self, id: &str, typed: &str) -> Option<builtin::Request> {
+        if self.commands.iter().any(|stored| stored.id == id) {
+            return None;
+        }
+        builtin::request(id, typed)
     }
 
     /// The help of command `id`, and whether its `help_run` still has to run. `None` when it has no help.
@@ -587,9 +607,12 @@ fn calc_row(answer: &calc::Answer) -> Row {
     }
 }
 
-fn row(stored: &StoredCommand, icons: &[IconRef]) -> Row {
+/// `from_file`: the command comes from a command file, so it is not a built-in one whatever its id says.
+fn row(stored: &StoredCommand, icons: &[IconRef], from_file: bool) -> Row {
     let command = &stored.command;
+    let own = if from_file { None } else { builtin::detail(&stored.id) };
     let detail = match &command.action {
+        _ if own.is_some() => own.unwrap_or_default().to_string(),
         Action::Url { url } => url.clone(),
         Action::App { app, args } => std::iter::once(app).chain(args).cloned().collect::<Vec<_>>().join(" "),
         Action::Script { run, .. } | Action::Terminal { run, .. } => run.lines().next().unwrap_or_default().to_string(),
@@ -599,7 +622,11 @@ fn row(stored: &StoredCommand, icons: &[IconRef]) -> Row {
         title: command.title.clone(),
         keywords: command.keywords.clone(),
         hotkey: command.hotkey.clone(),
-        kind: command.action.type_name(),
+        kind: if own.is_some() {
+            builtin::KIND
+        } else {
+            command.action.type_name()
+        },
         detail,
         icons: icons.to_vec(),
         params: command
@@ -867,6 +894,83 @@ mod tests {
         assert_eq!(chat_rows[0].icons, [IconRef::App { path: messenger }]);
         // A command that passes arguments does not hide the plain app.
         assert!(editor_rows.iter().any(|row| row.title == "Editor"), "{editor_rows:?}");
+    }
+
+    #[test]
+    fn flintkeys_own_commands_are_listed_on_every_os_once_something_is_typed() {
+        for os in [Os::Macos, Os::Windows, Os::Linux] {
+            // Arrange
+            let fixture = Fixture::new();
+            let mut session = Session::new(
+                fixture.dir.path().join("config"),
+                &fixture.dir.path().join("state"),
+                PathBuf::from("/Users/me"),
+                os,
+            )
+            .with_app_folders(Vec::new());
+            session.reload();
+
+            // Act
+            let empty = session.search("");
+            let config = session.search("config");
+            let add = session.search("add command Team Wiki");
+
+            // Assert
+            assert!(empty.is_empty(), "{os:?}: {empty:?}");
+            assert_eq!(config[0].id, "flintkey:settings", "{os:?}");
+            assert_eq!(
+                (config[0].kind, config[0].detail.as_str()),
+                ("flintkey", "Open the settings window")
+            );
+            assert_eq!(add[0].id, "flintkey:new-command", "{os:?}");
+            assert_eq!(
+                add[0].params,
+                [RowParam {
+                    name: "title".into(),
+                    required: false
+                }]
+            );
+            assert_eq!(
+                session.own_request("flintkey:new-command", "add command Team Wiki"),
+                Some(builtin::Request::NewCommand {
+                    title: "Team Wiki".into()
+                })
+            );
+            // Nothing is launched for them.
+            assert!(session.plan("flintkey:settings", "config", None, None).is_err());
+        }
+    }
+
+    // Windows has no file names with `:`.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_file_with_a_built_in_id_replaces_the_built_in_command() {
+        // Arrange: a file name with `:`, which Flintkey never writes.
+        let fixture = Fixture::new();
+        fixture.command(
+            "flintkey:settings",
+            "title: My settings page\nkeyword: config\ntype: url\nurl: https://example.com/settings\n",
+        );
+        let mut session = Session::new(
+            fixture.dir.path().join("config"),
+            &fixture.dir.path().join("state"),
+            PathBuf::from("/Users/me"),
+            Os::Linux,
+        );
+        session.reload();
+
+        // Act
+        let rows = session.search("config");
+        let with_the_id: Vec<&Row> = rows.iter().filter(|row| row.id == "flintkey:settings").collect();
+
+        // Assert
+        assert_eq!(with_the_id.len(), 1, "{rows:?}");
+        assert_eq!(
+            (with_the_id[0].title.as_str(), with_the_id[0].kind),
+            ("My settings page", "url")
+        );
+        assert_eq!(session.own_request("flintkey:settings", "config"), None);
+        assert!(session.plan("flintkey:settings", "config", None, None).is_ok());
     }
 
     #[test]
