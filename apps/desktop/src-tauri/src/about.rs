@@ -2,9 +2,6 @@
 
 use serde::Serialize;
 
-/// The pane's name in the settings window.
-pub const PANE: &str = "about";
-
 /// When this binary was built, in seconds since 1970 (UTC). Written by `build.rs`.
 const BUILT_AT: &str = env!("FLINTKEY_BUILT_AT");
 

@@ -13,7 +13,7 @@ use flintkey_core::store::{StoreError, StoredCommand};
 use flintkey_core::{Command, Os, hotkey, parse_command, settings, translate};
 use serde::Serialize;
 use std::path::Path;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::Shortcut;
 
@@ -56,6 +56,10 @@ struct ProviderChoice {
     label: &'static str,
     /// The model the file takes for this provider when `quick_chat.model` is not written.
     default_model: &'static str,
+    /// Whether it runs commands and reads files, so the folder and `inherit` mean something for it.
+    agent: bool,
+    /// Whether this OS has it.
+    available: bool,
 }
 
 /// The form for the text of `settings.yaml`, and whether that text can be read (if not, the form shows
@@ -99,6 +103,8 @@ fn settings_page_of(state: &AppState) -> SettingsPage {
                 name: provider.name(),
                 label: provider.label(),
                 default_model: provider.default_model(),
+                agent: provider.is_agent(),
+                available: provider.runs_on(session.os()),
             })
             .collect(),
         languages: translate::LANGUAGES,
@@ -586,6 +592,28 @@ fn reveal_path(path: &Path, select: bool) -> std::io::Result<()> {
     }
 }
 
+/// Asks for a folder with the system's folder picker, starting at `start` when that folder exists. Returns the
+/// chosen folder, written from `~` when it is in the home directory (the settings are meant to be shared between
+/// machines), or `None` when the picker was cancelled.
+#[tauri::command]
+pub async fn pick_folder(window: tauri::WebviewWindow, start: Option<String>) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let home = window.state::<AppState>().home.clone();
+    let mut dialog = window.dialog().file().set_parent(&window).set_title("Choose a folder");
+    let start = start
+        .map(|start| flintkey_core::paths::expand_home(start.trim(), &home))
+        .filter(|start| start.is_dir());
+    if let Some(start) = start {
+        dialog = dialog.set_directory(start);
+    }
+    // The picker blocks until it is closed; an async command keeps that off the main thread.
+    let chosen = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder())
+        .await
+        .ok()??;
+    let path = chosen.into_path().ok()?;
+    Some(flintkey_core::paths::collapse_home(&path, &home))
+}
+
 /// Opens System Settings at Keyboard, where macOS's own shortcuts (Spotlight, input sources) are changed.
 #[tauri::command]
 pub fn open_keyboard_settings() -> Result<(), Problems> {
@@ -596,7 +624,14 @@ pub fn open_keyboard_settings() -> Result<(), Problems> {
 /// Opens the settings window. Used by the launcher (⌘, / Ctrl+,).
 #[tauri::command]
 pub fn open_settings(app: AppHandle) {
-    crate::show_settings(&app, None);
+    crate::show_settings(&app, crate::SettingsRequest::default());
+}
+
+/// Where the settings window was asked to open (a pane, a new command), handed over once: asked again, there is
+/// nothing. The page asks when it loads and each time the window is shown.
+#[tauri::command]
+pub fn settings_request(state: State<'_, AppState>) -> crate::SettingsRequest {
+    state.settings_request.lock().unwrap().take().unwrap_or_default()
 }
 
 #[cfg(test)]

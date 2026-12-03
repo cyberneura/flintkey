@@ -10,6 +10,8 @@
   const chat = new Chat({
     reset: () => invoke('agent_reset'),
     start: (id: number, generation: number) => invoke<Started>('agent_start', { id, generation }),
+    respond: (id: number, generation: number, conversation: number, prompt: string) =>
+      invoke('agent_respond', { id, generation, conversation, prompt }),
     write: (id: number, line: string) => invoke('agent_write', { id, line }),
     stop: (id: number, generation: number) => invoke('agent_stop', { id, generation }),
   });
@@ -70,6 +72,7 @@
       listen('chat-opened', opened),
       listen('chat-closed', () => chat.closed()),
       listen<{ id: number; line: string }>('agent_event', ({ payload }) => chat.line(payload.id, payload.line)),
+      listen<{ id: number; text: string }>('agent_chunk', ({ payload }) => chat.chunk(payload.id, payload.text)),
       listen<{ id: number; line: string }>('agent_stderr', ({ payload }) => chat.stderr(payload.id, payload.line)),
       listen<{ id: number; code: number | null }>('agent_exit', ({ payload }) => chat.exit(payload.id, payload.code)),
     ];
@@ -102,7 +105,10 @@
           >
         {/if}
       </div>
-      <span class="truncate text-xs text-zinc-500" title={chat.cwd} data-annotate="chat-directory">{chat.cwd}</span>
+      <!-- fm only answers with text: it runs in no folder of the user's. -->
+      {#if chat.provider !== 'fm'}
+        <span class="truncate text-xs text-zinc-500" title={chat.cwd} data-annotate="chat-directory">{chat.cwd}</span>
+      {/if}
     </div>
     <button
       type="button"

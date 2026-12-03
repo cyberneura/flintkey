@@ -183,15 +183,15 @@ terminal:
 | `window.display` | `cursor` | `cursor` (the screen with the mouse pointer) or `primary` |
 | `window.opacity` | `95` | Opacity of the launcher background in percent, `30` to `100` |
 | `terminal.app` | the OS's own | What `type: terminal` opens: `terminal` or `astragal` (macOS), `windows-terminal` (Windows) |
-| `quick_translate.modifier` | `alt` | Held with Enter in the launcher to translate: `alt`, `ctrl`, `shift`, `meta` (`option`, `cmd` also read) |
+| `quick_translate.modifier` | `alt` | The keys held with Enter in the launcher to translate: one or more of `alt`, `ctrl`, `shift`, `meta` joined with `+` (`shift+meta`; `option`, `cmd` also read), each optionally the left or right key of its pair (`right-alt`, `ctrl+left-shift`). Exactly these keys must be down |
 | `quick_translate.languages` | `[ja, en]` | Exactly two different languages, codes (`ja`, `en`, `fr`, …) or names |
 | `quick_translate.model` | `claude-haiku-5-5` | Anthropic model; not empty |
 | `quick_translate.api_key` | none: required | `op://vault/item/field` (1Password reference, at least those three parts) or `env:NAME`. A literal key is an error |
-| `quick_chat.modifier` | `meta` | Held with Enter in the launcher to open a chat with the typed text: same names as `quick_translate.modifier`. Must differ from `quick_translate.modifier` when both are written |
-| `quick_chat.provider` | `claude` | `claude` (Claude Code) or `codex` (Codex); the CLI must be installed and signed in. On Windows only `codex` starts (Claude Code's sandbox is not available there) |
-| `quick_chat.model` | `claude-sonnet-5-5` / `gpt-6.2-sol` (by provider) | The CLI's model name; not empty |
-| `quick_chat.directory` | `chat` in Flintkey's state folder | Where the agent runs: an absolute path or `~/…`; must already exist |
-| `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks |
+| `quick_chat.modifier` | `meta` | The keys held with Enter in the launcher to open a chat with the typed text, written like `quick_translate.modifier`. When both sections are written the two must not overlap: no way of holding the keys may fit both (`alt` and `right-alt` overlap; `left-alt` and `right-alt`, or `alt` and `alt+shift`, do not) |
+| `quick_chat.provider` | `claude` | `claude` (Claude Code), `codex` (Codex) or `fm` (Apple Foundation Models, the model on the Mac). `claude` and `codex` need their CLI installed and signed in; `fm` is part of macOS 27 and later and needs Apple's terms agreed to once (`sudo fm license`). On Windows only `codex` starts (Claude Code's sandbox is not available there) |
+| `quick_chat.model` | `claude-sonnet-5-5` / `gpt-6.2-sol` / `system` (by provider) | The CLI's model name; not empty |
+| `quick_chat.directory` | `chat` in Flintkey's state folder | Where the agent runs: an absolute path or `~/…`; must already exist. Not used by `fm` |
+| `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks. Not used by `fm` |
 
 Every key is optional; `quick_translate` (quick translation with Claude, off when absent) needs `api_key` when it is
 written. `quick_chat` is off when absent; `quick_chat: {}` turns it on with the defaults. The settings window edits both
@@ -329,6 +329,11 @@ the whole configuration: reread what you wrote against the rules above, and tell
 - On macOS, installed apps, System Settings and its panes, the screen saver, locking, restarting and logging out are
   already in the launcher without any file. Add a command for an app only to give it a keyword, a hotkey or
   arguments.
+- Flintkey's own settings are in the launcher without any file, on every OS: Flintkey Settings (`flintkey`,
+  `config`), Flintkey Commands (`commands`), Add New Command… (`new command`, `add command`, optionally followed by
+  the title or a web address for the new command), Quick Translation Settings, Quick Chat Settings, About Flintkey
+  and Open Flintkey Config Folder (`config folder`). Do not name a command file `flintkey:<something>`, and expect
+  a command whose keyword is one of those to share the first rows with them.
 
 After writing, tell the user which files you created or changed, what each command runs, and what `check` printed.
 

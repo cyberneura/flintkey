@@ -22,6 +22,7 @@ mod translating;
 mod watch;
 
 use flintkey_core::Os;
+use flintkey_core::builtin;
 use flintkey_core::calc;
 use flintkey_core::launch::{self, Plan};
 use flintkey_core::paths;
@@ -94,6 +95,8 @@ struct AppState {
     translations: AtomicU64,
     /// The text of a quick chat that has begun, until the chat window takes it.
     chat_text: Mutex<Option<String>>,
+    /// Where the settings window was last asked to open, until its page takes it.
+    settings_request: Mutex<Option<SettingsRequest>>,
     /// The user's home folder and Flintkey's state folder: where the chat's folder is resolved.
     home: std::path::PathBuf,
     state_dir: std::path::PathBuf,
@@ -145,8 +148,8 @@ struct View {
 /// What the launcher needs to offer quick chat.
 #[derive(Serialize)]
 struct ChatView {
-    /// `alt` / `ctrl` / `shift` / `meta`: held with Enter to start a chat.
-    modifier: flintkey_core::translate::Modifier,
+    /// The keys held with Enter to start a chat.
+    modifier: flintkey_core::modifier::Modifiers,
     /// The name of the CLI, for the hint (`Claude Code`).
     provider: &'static str,
 }
@@ -161,8 +164,8 @@ fn chat_view(session: &Session) -> Option<ChatView> {
 /// What the page needs to offer quick translation.
 #[derive(Serialize)]
 struct TranslateView {
-    /// `alt` / `ctrl` / `shift` / `meta`: held with Enter to translate.
-    modifier: flintkey_core::translate::Modifier,
+    /// The keys held with Enter to translate.
+    modifier: flintkey_core::modifier::Modifiers,
     /// The two languages: the code (or name) as written, and the name to show.
     languages: [TranslateLanguage; 2],
     /// Whether this OS can read a translation aloud.
@@ -282,6 +285,25 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, que
             return Err("The input is no longer a calculation".to_string());
         };
         copy_and_hide(app, answer.text, showing);
+        return Ok(());
+    }
+    // One of Flintkey's own commands: the app does it itself.
+    let own = state.session.lock().unwrap().own_request(&id, &query);
+    if let Some(request) = own {
+        match &request {
+            builtin::Request::Settings(pane) => show_settings(&app, SettingsRequest::pane(*pane)),
+            builtin::Request::NewCommand { title } => show_settings(&app, SettingsRequest::new_command(title.clone())),
+            builtin::Request::ConfigFolder => hide_launcher(&app),
+        }
+        // Off the main thread: opening the folder waits for the system's opener, and recording reads and writes a file.
+        std::thread::spawn(move || {
+            if request == builtin::Request::ConfigFolder {
+                open_config_folder(&app);
+            }
+            if let Err(error) = app.state::<AppState>().session.lock().unwrap().record_use(&id) {
+                eprintln!("could not record the use of `{id}`: {error}");
+            }
+        });
         return Ok(());
     }
     let plan = match plan_command(&state, &id, &query) {
@@ -955,11 +977,41 @@ fn open_config_folder(app: &AppHandle) {
     }
 }
 
-/// Shows the settings window, on `pane` if one is named (otherwise where it was left). Can be called from any thread.
+/// Where the settings window should open. Kept by the app until the window's page takes it (`settings_request`), so
+/// it is not lost when the page has not loaded yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SettingsRequest {
+    /// The pane to show. `None` stays where the window was left.
+    pane: Option<&'static str>,
+    /// Start a new command with this title (which may be empty).
+    new_command: Option<String>,
+}
+
+impl SettingsRequest {
+    fn pane(pane: builtin::Pane) -> Self {
+        Self {
+            pane: Some(pane.name()),
+            new_command: None,
+        }
+    }
+
+    fn new_command(title: String) -> Self {
+        Self {
+            pane: Some(builtin::Pane::Commands.name()),
+            new_command: Some(title),
+        }
+    }
+}
+
+/// Shows the settings window as `request` says. Can be called from any thread.
 ///
 /// On macOS the app normally stays out of the Dock and the app switcher. While the settings window is open it
 /// behaves like a regular app, so the window can be found again with ⌘Tab and gets keyboard input.
-fn show_settings(app: &AppHandle, pane: Option<&'static str>) {
+fn show_settings(app: &AppHandle, request: SettingsRequest) {
+    // A plain "show" must not throw away a request the page has not taken yet.
+    if request != SettingsRequest::default() {
+        *app.state::<AppState>().settings_request.lock().unwrap() = Some(request);
+    }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         hide_launcher(&handle);
@@ -971,7 +1023,7 @@ fn show_settings(app: &AppHandle, pane: Option<&'static str>) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
-        let _ = window.emit(EVENT_SETTINGS_SHOWN, pane);
+        let _ = window.emit(EVENT_SETTINGS_SHOWN, ());
     });
 }
 
@@ -1006,8 +1058,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_launcher(app, Focus::Take),
-            "about" => show_settings(app, Some(about::PANE)),
-            "settings" => show_settings(app, None),
+            "about" => show_settings(app, SettingsRequest::pane(builtin::Pane::About)),
+            "settings" => show_settings(app, SettingsRequest::default()),
             "config" => open_config_folder(app),
             "quit" => app.exit(0),
             _ => {}
@@ -1065,6 +1117,7 @@ fn main() -> ExitCode {
         translated: Mutex::new(None),
         translations: AtomicU64::new(0),
         chat_text: Mutex::new(None),
+        settings_request: Mutex::new(None),
         home,
         state_dir,
     };
@@ -1089,6 +1142,7 @@ fn main() -> ExitCode {
                 .build(),
         )
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .manage(agent::Agents::default())
         .invoke_handler(tauri::generate_handler![
@@ -1109,6 +1163,7 @@ fn main() -> ExitCode {
             open_link,
             agent::agent_reset,
             agent::agent_start,
+            agent::agent_respond,
             agent::agent_write,
             agent::agent_stop,
             settings_ui::settings_page,
@@ -1130,6 +1185,8 @@ fn main() -> ExitCode {
             settings_ui::launch_at_login_set,
             settings_ui::open_keyboard_settings,
             settings_ui::open_settings,
+            settings_ui::settings_request,
+            settings_ui::pick_folder,
             about::about_info,
             about::open_repository,
         ])

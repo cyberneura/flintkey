@@ -1,6 +1,7 @@
 // The state of `settings.yaml` in the settings window. The file is edited on several panes (General, Quick
 // translation, Quick chat), but it is one file with one text: they share this form and its Save, so that a save from
 // one pane cannot be refused because of, or overwrite, what another pane changed.
+import { overlaps, parseModifiers } from '../lib/modifier';
 import { api, emptySettings, problemsOf, type SettingsForm, type SettingsPage } from './api';
 
 /** The Rust commands. Replaced in tests. */
@@ -37,12 +38,16 @@ export class SettingsState {
         : JSON.stringify(this.form) !== JSON.stringify(this.page.form)),
   );
 
-  /** Quick translation and quick chat are both on with the same key, which the file does not allow. */
-  sameModifier = $derived(
-    this.form.quick_translate.enabled &&
-      this.form.quick_chat.enabled &&
-      this.form.quick_translate.modifier === this.form.quick_chat.modifier,
-  );
+  /**
+   * Quick translation and quick chat are both on, and one way of holding the keys would start both (the same keys,
+   * or `alt` for one and `right-alt` for the other), which the file does not allow.
+   */
+  sameModifier = $derived.by(() => {
+    if (!this.form.quick_translate.enabled || !this.form.quick_chat.enabled) return false;
+    const translate = parseModifiers(this.form.quick_translate.modifier);
+    const chat = parseModifiers(this.form.quick_chat.modifier);
+    return translate !== null && chat !== null && overlaps(translate, chat);
+  });
 
   canSave = $derived(this.dirty && !this.saving && (this.editingSource || this.form.hotkey !== ''));
 

@@ -36,6 +36,18 @@ export interface ProviderChoice {
   label: string;
   /** The model the file takes for this provider when `quick_chat.model` is not written. */
   default_model: string;
+  /** Whether it runs commands and reads files, so the folder and `inherit` mean something for it. */
+  agent: boolean;
+  /** Whether this OS has it. */
+  available: boolean;
+}
+
+/** Where the settings window was asked to open. */
+export interface SettingsRequest {
+  /** The pane to show, or `null` to stay where the window was left. */
+  pane: string | null;
+  /** Start a new command from this text (which may be empty), or `null` for none. */
+  new_command: string | null;
 }
 
 export interface SettingsPage {
@@ -176,6 +188,10 @@ export const api = {
   launchAtLoginSet: (enabled: boolean) => invoke<boolean>('launch_at_login_set', { enabled }),
   reveal: (id: string | null) => invoke<void>('reveal', { id }),
   openKeyboardSettings: () => invoke<void>('open_keyboard_settings'),
+  /** Taken: asked again, it is empty until the app has another request. */
+  settingsRequest: () => invoke<SettingsRequest>('settings_request'),
+  /** The system's folder picker. `null` when it was cancelled. A folder in the home directory comes back as `~/…`. */
+  pickFolder: (start: string | null) => invoke<string | null>('pick_folder', { start }),
   aboutInfo: () => invoke<AboutInfo>('about_info'),
   openRepository: () => invoke<void>('open_repository'),
 };

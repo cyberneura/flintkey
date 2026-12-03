@@ -185,7 +185,7 @@ fn settings_fields(settings: &Settings) -> Fields {
         out.push((
             "quick_translate",
             Node::Table(vec![
-                ("modifier", Node::Text(translate.modifier.name().to_string())),
+                ("modifier", Node::Text(translate.modifier.name())),
                 ("languages", Node::List(translate.languages.to_vec())),
                 ("model", Node::Text(translate.model.clone())),
                 ("api_key", Node::Text(translate.api_key.clone())),
@@ -194,7 +194,7 @@ fn settings_fields(settings: &Settings) -> Fields {
     }
     if let Some(chat) = &settings.quick_chat {
         let mut fields: Fields = vec![
-            ("modifier", Node::Text(chat.modifier.name().to_string())),
+            ("modifier", Node::Text(chat.modifier.name())),
             ("provider", Node::Text(chat.provider.name().to_string())),
             ("model", Node::Text(chat.model.clone())),
         ];

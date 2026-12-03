@@ -702,7 +702,7 @@ mod tests {
         let (_dir, store) = store();
         let mut settings = Settings {
             quick_translate: Some(crate::translate::QuickTranslate {
-                modifier: crate::translate::Modifier::Alt,
+                modifier: crate::translate::DEFAULT_MODIFIER,
                 languages: ["ja".into(), "en".into()],
                 model: crate::translate::DEFAULT_MODEL.into(),
                 api_key: "op://Private/Example/credential".into(),
@@ -728,7 +728,7 @@ mod tests {
         let (_dir, store) = store();
         let mut settings = Settings {
             quick_chat: Some(crate::chat::QuickChat {
-                modifier: crate::translate::Modifier::Meta,
+                modifier: crate::chat::DEFAULT_MODIFIER,
                 provider: crate::chat::Provider::Codex,
                 model: "gpt-6.2-sol".into(),
                 directory: Some("~/notes".into()),
@@ -771,7 +771,7 @@ quick_chat:
         write(&store, "settings.yaml", HAND_WRITTEN_SETTINGS);
         let mut settings = store.load_settings().unwrap().unwrap();
         settings.quick_translate = Some(crate::translate::QuickTranslate {
-            modifier: crate::translate::Modifier::Alt,
+            modifier: crate::translate::DEFAULT_MODIFIER,
             languages: ["ja".into(), "en".into()],
             model: crate::translate::DEFAULT_MODEL.into(),
             api_key: "env:EXAMPLE_KEY".into(),

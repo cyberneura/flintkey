@@ -1,16 +1,16 @@
-//! Quick chat: the launcher's text, sent as the first message of a chat with an AI coding agent's CLI (Claude Code or
-//! Codex) in a window of its own.
+//! Quick chat: the launcher's text, sent as the first message of a chat in a window of its own, with an AI coding
+//! agent's CLI (Claude Code or Codex) or with the model on the Mac (`fm`, Apple Foundation Models).
 //!
 //! Turned on by `quick_chat` in `settings.yaml`. Holding the modifier key and pressing Enter opens the chat window
 //! with what is typed. The app starts the CLI in the configured directory and relays its standard input and output;
 //! the conversation itself is read by the shared chat engine in the page.
 
-use crate::translate::Modifier;
+use crate::modifier::{Key, Modifiers};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 /// The key held with Enter when `quick_chat.modifier` is not written (Command on macOS).
-pub const DEFAULT_MODIFIER: Modifier = Modifier::Meta;
+pub const DEFAULT_MODIFIER: Modifiers = Modifiers::only(Key::Meta);
 /// The folder under the state folder the agent runs in when `quick_chat.directory` is not written.
 pub const DEFAULT_DIRECTORY_NAME: &str = "chat";
 
@@ -22,15 +22,19 @@ pub enum Provider {
     Claude,
     /// Codex (`codex app-server`).
     Codex,
+    /// Apple Foundation Models (`fm respond`, part of macOS 27 and later): the model on the Mac. It only answers
+    /// with text; it has no tools.
+    Fm,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
+    pub const ALL: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::Fm];
 
     pub fn name(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
             Provider::Codex => "codex",
+            Provider::Fm => "fm",
         }
     }
 
@@ -45,6 +49,7 @@ impl Provider {
         match self {
             Provider::Claude => "Claude Code",
             Provider::Codex => "Codex",
+            Provider::Fm => "Apple Foundation Models",
         }
     }
 
@@ -53,14 +58,26 @@ impl Provider {
         match self {
             Provider::Claude => "claude-sonnet-5-5",
             Provider::Codex => "gpt-6.2-sol",
+            Provider::Fm => "system",
         }
+    }
+
+    /// Whether the chat runs commands and reads files, so the folder it runs in and `inherit` mean something.
+    pub fn is_agent(self) -> bool {
+        self != Provider::Fm
+    }
+
+    /// Whether this OS has it at all. `fm` is a command of macOS.
+    pub fn runs_on(self, os: crate::Os) -> bool {
+        self != Provider::Fm || os == crate::Os::Macos
     }
 }
 
 /// `quick_chat` in `settings.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuickChat {
-    pub modifier: Modifier,
+    /// The keys held with Enter to start a chat.
+    pub modifier: Modifiers,
     pub provider: Provider,
     /// The model, as the CLI names it. The provider's default when not written.
     pub model: String,
@@ -99,13 +116,25 @@ mod tests {
             assert_eq!(Provider::from_name(provider.name()), Some(provider));
         }
         assert_eq!(Provider::from_name("Codex"), Some(Provider::Codex));
-        assert_eq!(Provider::from_name("fm"), None);
+        assert_eq!(Provider::from_name("fm"), Some(Provider::Fm));
+        assert_eq!(Provider::from_name("gemini"), None);
     }
 
     #[test]
     fn each_provider_has_a_default_model() {
         assert_eq!(Provider::Claude.default_model(), "claude-sonnet-5-5");
         assert_eq!(Provider::Codex.default_model(), "gpt-6.2-sol");
+        assert_eq!(Provider::Fm.default_model(), "system");
+    }
+
+    #[test]
+    fn fm_is_not_an_agent_and_only_macos_has_it() {
+        assert!(Provider::Claude.is_agent() && Provider::Codex.is_agent());
+        assert!(!Provider::Fm.is_agent());
+        assert!(Provider::Fm.runs_on(crate::Os::Macos));
+        assert!(!Provider::Fm.runs_on(crate::Os::Windows));
+        assert!(!Provider::Fm.runs_on(crate::Os::Linux));
+        assert!(Provider::Codex.runs_on(crate::Os::Windows));
     }
 
     #[test]

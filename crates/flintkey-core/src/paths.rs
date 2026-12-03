@@ -57,9 +57,38 @@ pub fn expand_home(path: &str, home: &Path) -> PathBuf {
     }
 }
 
+/// The reverse of [`expand_home`]: a path in the home directory written from `~` (`~/notes/work`), so the same
+/// text works on a machine where the home directory is elsewhere. The folders are joined with `/` on every OS, which
+/// Windows reads too. A path outside the home directory is returned as it is.
+pub fn collapse_home(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) => std::iter::once("~".to_string())
+            .chain(rest.iter().map(|part| part.to_string_lossy().into_owned()))
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_in_the_home_directory_is_written_from_the_tilde() {
+        // Arrange
+        let home = Path::new("/home/me");
+
+        // Act / Assert
+        assert_eq!(collapse_home(Path::new("/home/me"), home), "~");
+        assert_eq!(collapse_home(&home.join("notes").join("work"), home), "~/notes/work");
+        // Not a folder inside the home directory, though the text starts the same.
+        assert_eq!(collapse_home(Path::new("/home/me2/notes"), home), "/home/me2/notes");
+        assert_eq!(collapse_home(Path::new("/srv/notes"), home), "/srv/notes");
+        // What it writes reads back as the same path.
+        let collapsed = collapse_home(&home.join("notes").join("work"), home);
+        assert_eq!(expand_home(&collapsed, home), home.join("notes/work"));
+    }
 
     #[test]
     fn config_dir_is_dot_config_on_every_os() {

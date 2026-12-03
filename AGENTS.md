@@ -6,6 +6,7 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
 
 - `crates/flintkey-core`: Core that does not depend on a rendering engine. Reading, writing and validating settings,
   actions, parameters (`params.rs`: splitting the input, putting values into actions, warnings), secrets, search, and
+  the built-in commands (`system.rs` for the OS, `builtin.rs` for Flintkey itself),
   conversion from Alfred (`alfred.rs`; the CLI turns the plist into JSON with `plutil`
   and passes that in).
   - `examples/flintkey.rs`: CLI (`list` / `plan` / `run` / `import-alfred`).
@@ -29,11 +30,14 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
     a missing value in `src/lib/params.ts` (the same splitting rule as the core's `params.rs`).
   - `src/settings/` and `settings.html`: The settings window's page. The panes that edit `settings.yaml` (General
     and one per quick feature) share one form and one Save, `src/settings/state.svelte.ts`; a new quick feature gets
-    its own pane on that state. Hotkey strings are read and written in `src/lib/hotkey.ts`; the build time on the
-    About pane is written in `src/lib/built.ts`.
+    its own pane on that state, placed after the other quick features and before About. Hotkey strings are read and
+    written in `src/lib/hotkey.ts`; the build time on the About pane is written in `src/lib/built.ts`.
+  - The modifier keys held with Enter for a quick feature (several keys, left or right): read and written by the
+    core's `modifier.rs` and, with the same rules, by `src/lib/modifier.ts`, which also follows which side is down in
+    the launcher. Change both together.
   - Quick chat (`quick_chat` in `settings.yaml`): `src-tauri/src/agent.rs` starts Claude Code / Codex through the
-    login shell and relays their JSON lines to the chat window (`src/chat/` and `chat.html`); the conversation state is
-    `src/lib/chat/chat.svelte.ts`. Reading each CLI's protocol is the shared chat engine
+    login shell and relays their JSON lines to the chat window (`src/chat/` and `chat.html`), or starts `fm respond`
+    once per message and relays its text; the conversation state is `src/lib/chat/chat.svelte.ts`. Reading each CLI's protocol is the shared chat engine
     `vendor/beckwell-ai-chat` (https://github.com/cyberneura/beckwell-ai-chat), a git submodule imported as
     `$ai-chat/<name>.ts`. After cloning run `git submodule update --init`; without it the page does not build.
     To change the engine, change it in its repository and push, then move the submodule here. The isolation of

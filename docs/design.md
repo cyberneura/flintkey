@@ -13,14 +13,16 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | Command parameters and help (`github flintkey`) | Implemented |
 | App search with icons (macOS) | Implemented |
 | Built-in system commands (macOS) | Implemented |
+| Built-in commands for Flintkey itself (settings, adding a command, the configuration folder) | Implemented (not checked on a real machine) |
 | Calculator in the launcher (`1+2*3`, `sqrt(2)`) | Implemented |
-| Quick translation (`quick_translate`, modifier + Enter) | Implemented (not checked on a real machine) |
-| Quick chat (`quick_chat`, modifier + Enter opens a chat with Claude Code or Codex) | Implemented (not checked on a real machine) |
+| Quick translation (`quick_translate`, modifier keys + Enter) | Implemented (not checked on a real machine) |
+| Quick chat (`quick_chat`, modifier keys + Enter opens a chat with Claude Code, Codex or fm) | Implemented (not checked on a real machine; `fm respond` itself was run for real) |
+| Several modifier keys, and the left or right key of a pair, for the quick features | Implemented (not checked on a real machine: the page was driven with synthetic key events in Chromium, not WebKit) |
 | Migration from Alfred (`import-alfred` in the CLI) | Implemented |
 | Checking the configuration from the command line (`flintkey-desktop check`) | Implemented |
 | Skill for AI coding agents that edit the configuration (`skills/flintkey`) | Implemented |
 | Widgets (above the launcher window) | Not implemented |
-| Settings window (general settings, launcher hotkey, quick translation, quick chat, commands, About) | Implemented (not checked on a real machine: the quick feature panes and About) |
+| Settings window (general settings, launcher hotkey, quick translation, quick chat, commands, About) | Implemented (not checked on a real machine: the quick feature panes, About, and the folder picker) |
 | Plugin system, development-starter plugin | Not implemented |
 | Release builds (signed and notarized macOS dmg, Homebrew cask; unsigned Windows NSIS installer) | Implemented |
 
@@ -165,8 +167,8 @@ A white background is never shown, not even for a moment.
 | ↓ / Tab / Ctrl+N | Next candidate (after the last comes the first) |
 | ↑ / Shift+Tab / Ctrl+P | Previous candidate |
 | Enter | Run and hide the window. If the command needs a value that is not typed yet, fill in its keyword instead (see [Parameters](#parameters)). On the calculator's row, copy the result (see [Calculator](#calculator)). While a quick translation is shown, copy it |
-| The `quick_translate` modifier + Enter | Translate the input (see [Quick translation](#quick-translation)) |
-| The `quick_chat` modifier + Enter | Start a chat with the input as the first message (see [Quick chat](#quick-chat)) |
+| The `quick_translate` modifier keys + Enter | Translate the input (see [Quick translation](#quick-translation)) |
+| The `quick_chat` modifier keys + Enter | Start a chat with the input as the first message (see [Quick chat](#quick-chat)) |
 | Esc | Hide the window |
 
 - Keys during IME composition (including the Enter that commits) are not treated as launcher controls.
@@ -527,22 +529,46 @@ quick_chat:
 | `window.opacity` | `95` | Opacity of the launcher background in percent, `30` to `100` |
 | `terminal.app` | OS default | `terminal` (Terminal.app on macOS) / `astragal` (macOS) / `windows-terminal` |
 | `quick_translate` | absent (off) | Turns on [quick translation](#quick-translation) |
-| `quick_translate.modifier` | `alt` | Held with Enter: `alt` (Option), `ctrl`, `shift`, `meta` (Command / Windows key); `option`, `cmd` also accepted |
+| `quick_translate.modifier` | `alt` | The keys held with Enter (see [Modifier keys of the quick features](#modifier-keys-of-the-quick-features)): `alt`, `shift+meta`, `right-alt` |
 | `quick_translate.languages` | `[ja, en]` | Two different languages (`[ja, Japanese]` is the same one twice), as codes (`ja`, `en`, `zh`, `ko`, `fr`, `de`, `es`, … shown by name) or names |
 | `quick_translate.model` | `claude-haiku-5-5` | The Anthropic model |
 | `quick_translate.api_key` | required | Where the Anthropic API key comes from: a 1Password reference (`op://vault/item/field`; fewer parts are refused) or `env:NAME`. The key itself is refused (the folder is meant to be shared with Git) and is never repeated in an error |
 
 | `quick_chat` | absent (off) | Turns on [quick chat](#quick-chat). `quick_chat: {}` turns it on with the defaults |
-| `quick_chat.modifier` | `meta` | Held with Enter: the same names as `quick_translate.modifier`. Must differ from `quick_translate.modifier` when both are on |
-| `quick_chat.provider` | `claude` | `claude` (Claude Code) / `codex` (Codex) |
-| `quick_chat.model` | `claude-sonnet-5-5` (claude) / `gpt-6.2-sol` (codex) | The model, as the CLI names it; not empty |
-| `quick_chat.directory` | `chat` in the state folder | The folder the agent runs in: an absolute path or one starting with `~`. Must exist (the default folder is made on first use) |
-| `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks (see [Quick chat](#quick-chat)) |
+| `quick_chat.modifier` | `meta` | The keys held with Enter, written like `quick_translate.modifier`. The two must not overlap when both are on |
+| `quick_chat.provider` | `claude` | `claude` (Claude Code) / `codex` (Codex) / `fm` (Apple Foundation Models, the model on the Mac; macOS 27 and later) |
+| `quick_chat.model` | `claude-sonnet-5-5` (claude) / `gpt-6.2-sol` (codex) / `system` (fm) | The model, as the CLI names it; not empty |
+| `quick_chat.directory` | `chat` in the state folder | The folder the agent runs in: an absolute path or one starting with `~`. Must exist (the default folder is made on first use). Not used by `fm` |
+| `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks (see [Quick chat](#quick-chat)). Not used by `fm` |
 
 The settings window has a switch for each of `quick_translate` and `quick_chat`. Off is the section being absent:
 turning one off and saving removes the section and its values from the file.
 
 If the file is missing or empty, the defaults are used.
+
+### Modifier keys of the quick features
+
+`quick_translate.modifier` and `quick_chat.modifier` name the keys held while Enter is pressed
+(`crates/flintkey-core/src/modifier.rs`, `apps/desktop/src/lib/modifier.ts`).
+
+- One or more of `ctrl`, `alt`, `shift` and `meta`, joined with `+`: `alt`, `shift+meta`, `ctrl+alt+shift`. The names
+  hotkeys use are read too (`control`, `option`, `opt`, `cmd`, `command`, `super`, `win`). Each key at most once.
+- A key may be the left or the right one of its pair: `right-alt`, `ctrl+left-shift`. Without `left-` / `right-`
+  either one counts.
+- Exactly these keys must be down: `alt` does not start with Option and Shift held. Enter with keys that belong to
+  no quick feature is the plain Enter, as before.
+- When both quick features are on, their keys must not overlap: no way of holding the keys may start both. `alt` and
+  `right-alt` overlap (the right Option fits both); `left-alt` and `right-alt`, or `alt` and `alt+shift`, do not.
+- The file is written in the order `ctrl`, `alt`, `shift`, `meta` (`shift+meta`, `right-alt`).
+
+How the side is known: an Enter press only says that Option is down, not which one. The launcher follows the
+modifier keys' own key-down and key-up events (`KeyboardEvent.code`: `AltLeft`, `AltRight`, …), and forgets a key as
+soon as any key event says that modifier is no longer down (the release may have gone to another window).
+
+- A key that was already down when the launcher appeared has no known side. Enter with the keys of a quick feature
+  on the wrong or an unknown side does nothing (it is not passed on as a plain Enter, which would run the selected
+  row); release the key and press it again.
+- A combination without `left-` / `right-` does not depend on any of this: it is read from the Enter press alone.
 
 ## Saving
 
@@ -731,6 +757,29 @@ Settings icon, as do command files whose `url` uses that scheme.
 Their ids start with `system:`. A command file that opens System Settings (or any app) without arguments hides
 the duplicate app search entry, as other commands do. Windows and Linux have none yet.
 
+## Built-in commands for Flintkey itself
+
+On every OS, these are available without a command file (`crates/flintkey-core/src/builtin.rs`). Like apps, they are
+listed only once something is typed.
+
+| Title | Keywords | What it does |
+|---|---|---|
+| Flintkey Settings | `flintkey`, `flintkey settings`, `config` | Opens the settings window on General |
+| Flintkey Commands | `commands`, `edit commands` | Opens the settings window on Commands |
+| Add New Command… | `new command`, `add command` | Opens Commands with a new command started. What is typed after the keyword fills it in: a web address (`add command https://example.com/wiki`) becomes the URL to open, anything else (`add command Team Wiki`) the title |
+| Quick Translation Settings | `quick translation` | Opens the settings window on Quick translation |
+| Quick Chat Settings | `quick chat` | Opens the settings window on Quick chat |
+| About Flintkey | `about flintkey`, `version` | Opens the settings window on About |
+| Open Flintkey Config Folder | `config folder` | Opens the configuration folder in the file manager |
+
+- Their ids start with `flintkey:`, their rows show `flintkey` as the type, and uses are counted like any command's.
+  They launch nothing: the app does what they ask itself, and they cannot be given a hotkey.
+- A command file given one of these ids by hand (a file name with `:`, which Flintkey never writes) takes the
+  built-in command's place, here and for the system commands.
+- Where the settings window should open (a pane, a new command) is kept by the app until the window's page takes it,
+  so it is not lost when the page has not loaded yet. Unsaved edits in the Commands pane are asked about before a
+  new command replaces them.
+
 ## Calculator
 
 When the input is a calculation, its answer is the first row (`crates/flintkey-core/src/calc.rs`); the matching
@@ -766,8 +815,8 @@ Currency conversion (`100 usd in jpy`) is not implemented: it needs exchange rat
 With `quick_translate` in `settings.yaml`, the launcher translates what is typed between the two languages
 (`crates/flintkey-core/src/translate.rs`, `apps/desktop/src-tauri/src/translating.rs`, `apps/desktop/src/lib/translate.ts`).
 
-- While the modifier is held and something is typed, a line below the input says what the modifier + Enter does:
-  `⌥↵ Quick translate (Japanese → English)`. The direction there is a guess from the letters used (kana and kanji,
+- While the modifier keys are held and something is typed, a line below the input says what they do with Enter:
+  `⌥↵ Quick translate (Japanese → English)` (`right ⌥↵` when a side is named). The direction there is a guess from the letters used (kana and kanji,
   Hangul, Latin…); `Japanese ⇄ English` when it cannot tell.
 - The modifier + Enter sends the text to the Anthropic Messages API. The model detects the language: text in the
   first language is translated into the second, anything else into the first. Structured output
@@ -792,8 +841,9 @@ With `quick_translate` in `settings.yaml`, the launcher translates what is typed
 
 ## Quick chat
 
-With `quick_chat` in `settings.yaml`, the modifier + Enter in the launcher opens a chat with an AI coding agent's
-CLI, Claude Code (`claude`) or Codex (`codex app-server`), with what is typed as the first message
+With `quick_chat` in `settings.yaml`, the modifier keys + Enter in the launcher open a chat with what is typed as the
+first message: with an AI coding agent's CLI, Claude Code (`claude`) or Codex (`codex app-server`), or with the
+model on the Mac, fm (`fm respond`, Apple Foundation Models)
 (`crates/flintkey-core/src/chat.rs`, `apps/desktop/src-tauri/src/agent.rs`, `apps/desktop/src/lib/chat/`,
 `apps/desktop/src/chat/`). It is a port of Kayoiji's text pad chat, and uses the same chat engine,
 [beckwell-ai-chat](https://github.com/cyberneura/beckwell-ai-chat), as a git submodule
@@ -857,6 +907,28 @@ CLI, Claude Code (`claude`) or Codex (`codex app-server`), with what is typed as
   holds the text pad's backups). Claude Code still asks in the window before editing a file, and Codex stays read-only.
 - Output from a process that was replaced (New chat, another quick chat) is dropped: processes are numbered, and the
   app refuses a start or a stop sent before the last reset.
+
+fm (`provider: fm`) is not an agent: it has no tools, reads no files and runs no commands, so there is nothing to
+contain, and `directory` and `inherit` are not used.
+
+- It is part of macOS 27 and later (`/usr/bin/fm`, called by that path: other tools are named `fm` too). On another
+  OS, or a Mac without it, the chat says so instead of starting. Before the first use Apple's terms have to be agreed
+  to once (`sudo fm license`); until then fm exits with 69, and the chat says what to run.
+- Each message starts one `fm respond --model <model> --save-transcript <turn file>` (with
+  `--resume <transcript>` once the conversation has one). The message goes through standard input (given a prompt argument as well, fm drops its input),
+  and the answer is relayed to the window as text while it is written. What fm writes to standard error is shown only
+  when it fails.
+- The conversation continues through the transcript fm writes: one file per conversation in a folder of the app
+  under the system's temporary folder. fm saves each turn to a file of its own, which replaces the conversation's
+  transcript only when fm ended successfully by itself; what a failed or stopped turn saved is thrown away, so it is
+  never continued from. A conversation's files are removed when it is over (New chat); all of them when a quick chat
+  begins, when the window is closed and when the app quits.
+- The page gives only the message. `agent_respond` refuses unless the settings say `provider: fm` at that moment and
+  the conversation was begun with `agent_start` and not stopped since, takes the model from the settings, and names
+  the files itself from the conversation's and the process's numbers. Nothing can be written to a running fm.
+- Stop ends the process of the answer (it leads a process group of its own, like the agents). New chat starts
+  another conversation with no transcript.
+- An answer has no time limit, as with the agents; Stop ends one that hangs.
 
 ## App search
 
@@ -949,8 +1021,10 @@ Plugins will be external processes (any language, a crash does not stop the main
 
 ## Settings window
 
-Opened from the tray menu (Settings…, or About Flintkey for the About pane) or with ⌘, (Ctrl+, elsewhere) in the
-launcher. Everything it changes is written
+Opened from the tray menu (Settings…, or About Flintkey for the About pane), with ⌘, (Ctrl+, elsewhere) in the
+launcher, or with one of the launcher's [built-in commands](#built-in-commands-for-flintkey-itself). The panes are,
+in order: General, Commands, one per quick feature (Quick translation, Quick chat), About. Everything it changes is
+written
 to the YAML files through `Store`, so hand-written comments and formatting survive (see "Saving"). A file can also be
 edited as raw YAML in the same window; text that is not valid is refused and nothing is written.
 
@@ -972,9 +1046,17 @@ it inline before any stylesheet loads.
 
 ### Quick translation, Quick chat
 
-A pane for each quick feature: a switch, and under it the keys of `quick_translate` (the key held with Enter,
-languages, model and the source of the API key) or `quick_chat` (the key held with Enter, agent, model, folder and
+A pane for each quick feature: a switch, and under it the keys of `quick_translate` (the keys held with Enter,
+languages, model and the source of the API key) or `quick_chat` (the keys held with Enter, AI, model, folder and
 `inherit`).
+
+- The keys held with Enter are chosen with one menu per modifier key: not held, either side, left or right. A line
+  under them shows how the launcher will write the combination (`left ⌥ ⇧↵`). A warning appears while the two quick
+  features overlap, or while no key is chosen.
+- The folder has a Choose… button that opens the system's folder picker (`tauri-plugin-dialog`), starting at the
+  folder in the field when it exists. A folder in the home directory is written from `~` with `/` between folders
+  on every OS (`~/notes/work`), so the file works on another machine. The working folder of a script or terminal command has the same button.
+- With fm chosen, the folder and `inherit` are not shown (fm has no use for them); their values are kept.
 
 - These panes and General all edit `settings.yaml`, so they share one form and one Save
   (`apps/desktop/src/settings/state.svelte.ts`): Save on any of them saves what all of them changed, and Revert
@@ -984,14 +1066,14 @@ languages, model and the source of the API key) or `quick_chat` (the key held wi
   saved only while it is on.
 - The same rules as the file apply and every problem is listed at once. The source of the API key is a reference
   (`op://vault/item/field`, `env:NAME`); a key typed there is refused and not repeated.
-- Choosing another agent moves a model that was at its agent's default to the new agent's default.
+- Choosing another AI moves a model that was at its AI's default to the new one's default.
 
 ### About
 
 The app's icon and name, the two lines below, a one-line description, and the repository (opened in the browser):
 
 ```
-Version 0.19.0
+Version 0.20.0
 (2026-12-03 10:20 JST)
 ```
 

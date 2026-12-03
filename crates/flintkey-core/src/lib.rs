@@ -5,6 +5,7 @@
 
 pub mod alfred;
 pub mod apps;
+pub mod builtin;
 pub mod calc;
 pub mod chat;
 pub mod clipboard;
@@ -14,6 +15,7 @@ pub mod favicon;
 pub mod hotkey;
 pub mod icon;
 pub mod launch;
+pub mod modifier;
 pub mod params;
 pub mod paths;
 pub mod search;

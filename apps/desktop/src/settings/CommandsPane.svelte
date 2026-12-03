@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import type { Os } from '../lib/hotkey';
   import { api, emptyCommand, problemsOf, type CommandForm, type CommandPage, type CommandSummary } from './api';
   import { filterCommands, sameChoice, settle, tagCounts, untaggedCount, type TagChoice } from './commandFilter';
+  import FolderButton from './FolderButton.svelte';
   import HotkeyPicker from './HotkeyPicker.svelte';
+  import { newCommandFields } from './newCommand';
   import Problems from './Problems.svelte';
   import TokenInput from './TokenInput.svelte';
 
@@ -125,6 +127,7 @@
   }
 
   function select(id: string | null) {
+    prefill = {};
     if (dirty) {
       pendingSwitch = id;
       return;
@@ -141,13 +144,36 @@
     }
   }
 
+  /** What the next new command starts with (asked for from the launcher). */
+  let prefill: Partial<CommandForm> = {};
+  /** The new command as it was started, to tell whether anything was typed into it since. */
+  let startedNew = '';
+  const draft = () => JSON.stringify([newId, form, argsText, source, view]);
+  let titleInput = $state<HTMLInputElement>();
+
+  /**
+   * Starts a new command from what was typed after "Add New Command…" in the launcher. Unsaved edits are asked
+   * about first, as with New; a new command nothing was typed into yet is simply replaced.
+   */
+  export function newCommand(typed: string) {
+    prefill = newCommandFields(typed);
+    const untouched = creating && draft() === startedNew;
+    if (dirty && !untouched) {
+      pendingSwitch = null;
+      return;
+    }
+    startNew();
+    void tick().then(() => titleInput?.focus());
+  }
+
   function startNew() {
     confirmDelete = false;
     selectedId = null;
     creating = true;
     newId = '';
     page = null;
-    form = emptyCommand();
+    form = { ...emptyCommand(), ...prefill };
+    prefill = {};
     // A command made while a tag is chosen belongs there, so it does not vanish from the list once created.
     if (choice.kind === 'tag') form.tags = [choice.name];
     argsText = '';
@@ -155,6 +181,7 @@
     view = 'form';
     problems = [];
     status = '';
+    startedNew = draft();
   }
 
   /** A file name from the title, for a new command: lowercase, spaces to hyphens. */
@@ -427,7 +454,10 @@
           type="button"
           data-annotate="commands-keep"
           class="rounded-md px-2.5 py-1 hover:bg-amber-900"
-          onclick={() => (pendingSwitch = undefined)}>Keep editing</button
+          onclick={() => {
+            pendingSwitch = undefined;
+            prefill = {};
+          }}>Keep editing</button
         >
       </div>
     {/if}
@@ -486,7 +516,7 @@
         <div class="flex flex-col gap-4">
           <label class="flex flex-col gap-1">
             <span class={label}>Title</span>
-            <input data-annotate="command-title" class={input} bind:value={form.title} />
+            <input data-annotate="command-title" class={input} bind:this={titleInput} bind:value={form.title} />
           </label>
 
           <label class="flex items-center gap-2 text-sm text-zinc-300">
@@ -547,7 +577,15 @@
             </label>
             <label class="flex flex-col gap-1">
               <span class={label}>Working folder</span>
-              <input data-annotate="command-cwd" class="{input} font-mono" placeholder="~/" bind:value={form.cwd} />
+              <div class="flex items-center gap-2">
+                <input
+                  data-annotate="command-cwd"
+                  class="{input} min-w-0 flex-1 font-mono"
+                  placeholder="~/"
+                  bind:value={form.cwd}
+                />
+                <FolderButton name="command-cwd" start={form.cwd} onpick={(folder) => (form.cwd = folder)} />
+              </div>
             </label>
             {#if form.kind === 'script'}
               <div class="flex flex-col gap-1">

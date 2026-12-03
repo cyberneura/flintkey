@@ -8,15 +8,16 @@
   import GeneralPane from './GeneralPane.svelte';
   import QuickChatPane from './QuickChatPane.svelte';
   import QuickTranslatePane from './QuickTranslatePane.svelte';
+  import { api } from './api';
   import { settings } from './state.svelte';
 
   // General and the quick features each have a pane, but they are all `settings.yaml`: they share one form and one
   // Save (`state.svelte.ts`).
   const panes = [
     { value: 'general', label: 'General' },
+    { value: 'commands', label: 'Commands' },
     { value: 'translate', label: 'Quick translation' },
     { value: 'chat', label: 'Quick chat' },
-    { value: 'commands', label: 'Commands' },
     { value: 'about', label: 'About' },
   ] as const;
   type Pane = (typeof panes)[number]['value'];
@@ -28,15 +29,28 @@
   let changedKey = $state(0);
   let commandsPane: CommandsPane | undefined = $state();
 
+  /**
+   * Goes where the app was asked to open the window: a pane (About from the tray, a command of the launcher), or a
+   * new command. The app keeps the request until it is taken here, so one made before this page loaded is not lost.
+   */
+  async function follow() {
+    const request = await api.settingsRequest().catch(() => null);
+    if (!request) return;
+    const named = panes.find((item) => item.value === request.pane);
+    if (named) pane = named.value;
+    if (request.new_command !== null) commandsPane?.newCommand(request.new_command);
+  }
+
   onMount(() => {
     void settings.load();
-    // The payload names the pane to show (the tray's About item), or is null to stay on the current one.
-    const shown = listen<string | null>('settings-shown', (event) => {
+    const shown = listen('settings-shown', () => {
       reloadKey++;
       settings.shown();
-      const named = panes.find((item) => item.value === event.payload);
-      if (named) pane = named.value;
+      void follow();
     });
+    // A request may have been made before this page listened. Asked for once it does, so one that arrives in
+    // between is not left waiting until the window is shown again.
+    void shown.then(follow);
     const changed = listen('config-changed', () => {
       changedKey++;
       settings.changedOnDisk();
