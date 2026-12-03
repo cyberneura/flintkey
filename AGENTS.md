@@ -23,6 +23,7 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
   - `src-tauri/src/panel.rs`: Replaces the window with an NSPanel on macOS.
   - `src-tauri/src/watch.rs`: Watches the configuration folder; a change reloads the files and the hotkeys.
   - `src-tauri/src/help.rs`: Runs a command's `help_run` (time limit, process group) and cleans its output.
+    Its `run` is also how quick translation runs a CLI or a script (`translating.rs`).
   - `src-tauri/src/settings_ui.rs`: Commands for the settings window. `forms.rs` converts its forms to and from
     the core types (pure functions).
   - `src-tauri/src/about.rs`: What the About pane shows: the version and the build time that `build.rs` embeds.

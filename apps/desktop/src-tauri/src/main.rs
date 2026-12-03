@@ -170,6 +170,11 @@ struct TranslateView {
     languages: [TranslateLanguage; 2],
     /// Whether this OS can read a translation aloud.
     speak: bool,
+    /// What translates: the provider, its model, a script's command. The page shows none of them: an answer shown
+    /// under other settings goes away when these change, like the rest.
+    provider: &'static str,
+    model: String,
+    run: Option<String>,
 }
 
 fn translate_view(session: &Session) -> Option<TranslateView> {
@@ -184,6 +189,13 @@ fn translate_view(session: &Session) -> Option<TranslateView> {
                 code,
             }),
             speak: Os::current() != Os::Linux,
+            provider: settings.provider.name(),
+            model: settings.model.clone(),
+            // Only what the provider uses: a command kept for later changes nothing.
+            run: settings
+                .run
+                .clone()
+                .filter(|_| settings.provider == flintkey_core::translate::Translator::Script),
         })
 }
 
@@ -356,13 +368,31 @@ async fn translate(app: AppHandle, text: String) -> Result<flintkey_core::transl
             .quick_translate
             .clone()
             .ok_or_else(|| "Quick translation is not set up in settings.yaml".to_string())?;
-        let outcome = translating::translate(&settings, &text);
+        let (shell, path) = (std::env::var("SHELL").ok(), std::env::var("PATH").ok());
+        let state = app.state::<AppState>();
+        let work_dir = state.state_dir.join("translate");
+        let place = translating::Place {
+            machine: launch::Machine {
+                os: Os::current(),
+                home: &state.home,
+                shell: shell.as_deref(),
+                path: path.as_deref(),
+                terminal: None,
+            },
+            work_dir: &work_dir,
+        };
+        let outcome = translating::translate(&settings, &text, &place);
         // 1Password's prompt takes the focus, which hides the window, and the page forgets the request. Bring the
         // window back with the text and the answer.
-        if matches!(
-            flintkey_core::translate::KeySource::parse(&settings.api_key),
-            Some(flintkey_core::translate::KeySource::OnePassword(_))
-        ) {
+        let asks_1password = settings.provider == flintkey_core::translate::Translator::Anthropic
+            && matches!(
+                settings
+                    .api_key
+                    .as_deref()
+                    .and_then(flintkey_core::translate::KeySource::parse),
+                Some(flintkey_core::translate::KeySource::OnePassword(_))
+            );
+        if asks_1password {
             let translated = Translated {
                 text,
                 result: outcome.as_ref().ok().cloned(),

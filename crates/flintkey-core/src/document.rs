@@ -184,12 +184,24 @@ fn settings_fields(settings: &Settings) -> Fields {
     if let Some(translate) = &settings.quick_translate {
         out.push((
             "quick_translate",
-            Node::Table(vec![
-                ("modifier", Node::Text(translate.modifier.name())),
-                ("languages", Node::List(translate.languages.to_vec())),
-                ("model", Node::Text(translate.model.clone())),
-                ("api_key", Node::Text(translate.api_key.clone())),
-            ]),
+            Node::Table({
+                let mut fields: Fields = vec![
+                    ("modifier", Node::Text(translate.modifier.name())),
+                    ("languages", Node::List(translate.languages.to_vec())),
+                    ("provider", Node::Text(translate.provider.name().to_string())),
+                ];
+                // A script has no model.
+                if !translate.model.is_empty() {
+                    fields.push(("model", Node::Text(translate.model.clone())));
+                }
+                if let Some(api_key) = &translate.api_key {
+                    fields.push(("api_key", Node::Text(api_key.clone())));
+                }
+                if let Some(run) = &translate.run {
+                    fields.push(("run", Node::Text(run.clone())));
+                }
+                fields
+            }),
         ));
     }
     if let Some(chat) = &settings.quick_chat {

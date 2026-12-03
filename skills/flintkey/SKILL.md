@@ -185,16 +185,18 @@ terminal:
 | `terminal.app` | the OS's own | What `type: terminal` opens: `terminal` or `astragal` (macOS), `windows-terminal` (Windows) |
 | `quick_translate.modifier` | `alt` | The keys held with Enter in the launcher to translate: one or more of `alt`, `ctrl`, `shift`, `meta` joined with `+` (`shift+meta`; `option`, `cmd` also read), each optionally the left or right key of its pair (`right-alt`, `ctrl+left-shift`). Exactly these keys must be down |
 | `quick_translate.languages` | `[ja, en]` | Exactly two different languages, codes (`ja`, `en`, `fr`, …) or names |
-| `quick_translate.model` | `claude-haiku-5-5` | Anthropic model; not empty |
-| `quick_translate.api_key` | none: required | `op://vault/item/field` (1Password reference, at least those three parts) or `env:NAME`. A literal key is an error |
+| `quick_translate.provider` | `anthropic` when `api_key` is written, else `claude` | What translates: `anthropic` (the Anthropic API; needs `api_key`), `claude` (Claude Code) or `codex` (Codex) with the account the CLI is signed in to, `fm` (Apple Foundation Models, macOS 27 and later, after `sudo fm license`), or `script` (needs `run`) |
+| `quick_translate.model` | `claude-haiku-5-5` (anthropic, claude) / `gpt-6.2-sol` (codex) / `system` (fm) | The provider's model name; not empty. Not used by `script` |
+| `quick_translate.api_key` | none | `op://vault/item/field` (1Password reference, at least those three parts) or `env:NAME`. Only `anthropic` needs it. A literal key is an error with any provider |
+| `quick_translate.run` | none | For `script`: a shell command that reads the text on standard input and prints the translation (plain text, or JSON with `translation` and optionally `source_language`, `target_language`, `pronunciation`). The two languages are in `FLINTKEY_FIRST_LANGUAGE` / `FLINTKEY_SECOND_LANGUAGE`. It has 60 seconds |
 | `quick_chat.modifier` | `meta` | The keys held with Enter in the launcher to open a chat with the typed text, written like `quick_translate.modifier`. When both sections are written the two must not overlap: no way of holding the keys may fit both (`alt` and `right-alt` overlap; `left-alt` and `right-alt`, or `alt` and `alt+shift`, do not) |
 | `quick_chat.provider` | `claude` | `claude` (Claude Code), `codex` (Codex) or `fm` (Apple Foundation Models, the model on the Mac). `claude` and `codex` need their CLI installed and signed in; `fm` is part of macOS 27 and later and needs Apple's terms agreed to once (`sudo fm license`). On Windows only `codex` starts (Claude Code's sandbox is not available there) |
 | `quick_chat.model` | `claude-sonnet-5-5` / `gpt-6.2-sol` / `system` (by provider) | The CLI's model name; not empty |
 | `quick_chat.directory` | `chat` in Flintkey's state folder | Where the agent runs: an absolute path or `~/…`; must already exist. Not used by `fm` |
 | `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks. Not used by `fm` |
 
-Every key is optional; `quick_translate` (quick translation with Claude, off when absent) needs `api_key` when it is
-written. `quick_chat` is off when absent; `quick_chat: {}` turns it on with the defaults. The settings window edits both
+Every key is optional; `quick_translate` (quick translation, off when absent) needs no key: `quick_translate: {}`
+translates with Claude Code. `quick_chat` is off when absent; `quick_chat: {}` turns it on with the defaults. The settings window edits both
 sections too; turning one off there removes the section and its values from the file. Leave `inherit` off unless the
 user asks for it: with `inherit: true` the agent can use the user's MCP servers and hooks, which run outside its
 sandbox. With it off, Claude Code runs in its `default` permission mode: it reads files and runs some read-only

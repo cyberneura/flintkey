@@ -1,9 +1,10 @@
-//! Help shown below the launcher's input: a command's `help` text and the output of its `help_run`.
+//! Help shown below the launcher's input: a command's `help` text and the output of its `help_run`. Also the
+//! runner behind it ([`run`]): a program started with a time limit, in a process group of its own.
 
 use flintkey_core::launch::Process;
 use serde::Serialize;
-use std::io::Read;
-use std::process::{Command, Stdio};
+use std::io::{Read, Write};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -37,11 +38,35 @@ impl Help {
 /// print their usage there). A command that fails but prints something still shows it, as `tool --help` often exits
 /// with a non-zero status.
 pub fn capture(process: &Process, limit: Duration) -> Result<String, String> {
+    let ran = run(process, None, limit, "`help_run`")?;
+    let (stdout, stderr) = (clean(&ran.stdout), clean(&ran.stderr));
+    let output = if stdout.trim().is_empty() { stderr } else { stdout };
+    if output.trim().is_empty() {
+        return Err(match ran.status {
+            Some(status) if !status.success() => format!("`help_run` failed ({status}) and printed nothing"),
+            _ => "`help_run` printed nothing".to_string(),
+        });
+    }
+    Ok(output)
+}
+
+/// What a program run by [`run`] left: its output (each stream up to a few times [`MAX_BYTES`]) and how it ended.
+pub struct Ran {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// `None` when the system reaped the program itself, so its status is not known.
+    pub status: Option<ExitStatus>,
+}
+
+/// Runs `process` to its end, for at most `limit`, and returns what it printed. `input` is written to its standard
+/// input, which is then closed; without it the program has no input. `what` names the program in errors. A program
+/// still running at the limit is stopped, with everything it started.
+pub fn run(process: &Process, input: Option<Vec<u8>>, limit: Duration, what: &str) -> Result<Ran, String> {
     let mut command = Command::new(&process.program);
     command
         .args(&process.args)
         .envs(process.env.iter().map(|(name, value)| (name, value)))
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(cwd) = &process.cwd {
@@ -61,7 +86,14 @@ pub fn capture(process: &Process, limit: Duration) -> Result<String, String> {
     }
     let mut child = command
         .spawn()
-        .map_err(|error| format!("`help_run` could not start: {error}"))?;
+        .map_err(|error| format!("{what} could not start: {error}"))?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // Written on another thread: a program that answers before reading all its input would otherwise wait on
+        // us while we wait on it. A write error only means it stopped reading.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
     // Read both pipes while waiting: a child that fills a pipe nobody reads would never finish.
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
         let read = Arc::new(Mutex::new(Vec::new()));
@@ -99,14 +131,14 @@ pub fn capture(process: &Process, limit: Duration) -> Result<String, String> {
                     stop_tree(&mut child);
                     let _ = child.wait();
                 }
-                return Err(format!("`help_run` did not finish within {} seconds", limit.as_secs()));
+                return Err(format!("{what} did not finish within {} seconds", limit.as_secs()));
             }
             Err(error) => {
                 if can_signal {
                     stop_tree(&mut child);
                     let _ = child.wait();
                 }
-                return Err(format!("`help_run` could not be waited for: {error}"));
+                return Err(format!("{what} could not be waited for: {error}"));
             }
         }
     }
@@ -115,11 +147,11 @@ pub fn capture(process: &Process, limit: Duration) -> Result<String, String> {
     let collect = |(read, finished): (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>)| {
         let left = limit.saturating_sub(started.elapsed()).max(Duration::from_millis(100));
         let _ = finished.recv_timeout(left);
-        clean(&read.lock().unwrap())
+        std::mem::take(&mut *read.lock().unwrap())
     };
     let stdout = collect(stdout);
     let stderr = collect(stderr);
-    // Help only prints, so whatever the command left running in its group is stopped; that also closes the pipes and
+    // The program only prints, so whatever it left running in its group is stopped; that also closes the pipes and
     // ends the reading threads. The command is reaped only after this, which keeps the group's id from being reused.
     // Its status is unknown when the system has already reaped it.
     let status = if can_signal {
@@ -128,14 +160,7 @@ pub fn capture(process: &Process, limit: Duration) -> Result<String, String> {
     } else {
         None
     };
-    let output = if stdout.trim().is_empty() { stderr } else { stdout };
-    if output.trim().is_empty() {
-        return Err(match status {
-            Some(status) if !status.success() => format!("`help_run` failed ({status}) and printed nothing"),
-            _ => "`help_run` printed nothing".to_string(),
-        });
-    }
-    Ok(output)
+    Ok(Ran { stdout, stderr, status })
 }
 
 /// Stops the command and, on Unix, everything it started. Windows finds a process's children by the parent id it
