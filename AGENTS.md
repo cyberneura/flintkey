@@ -24,10 +24,13 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
   - `src-tauri/src/help.rs`: Runs a command's `help_run` (time limit, process group) and cleans its output.
   - `src-tauri/src/settings_ui.rs`: Commands for the settings window. `forms.rs` converts its forms to and from
     the core types (pure functions).
+  - `src-tauri/src/about.rs`: What the About pane shows: the version and the build time that `build.rs` embeds.
   - `src/`: The launcher window's page. Key handling is in `src/lib/keys.ts`; the hint after a keyword and Enter on
     a missing value in `src/lib/params.ts` (the same splitting rule as the core's `params.rs`).
-  - `src/settings/` and `settings.html`: The settings window's page. Hotkey strings are read and written in
-    `src/lib/hotkey.ts`.
+  - `src/settings/` and `settings.html`: The settings window's page. The panes that edit `settings.yaml` (General
+    and one per quick feature) share one form and one Save, `src/settings/state.svelte.ts`; a new quick feature gets
+    its own pane on that state. Hotkey strings are read and written in `src/lib/hotkey.ts`; the build time on the
+    About pane is written in `src/lib/built.ts`.
   - Quick chat (`quick_chat` in `settings.yaml`): `src-tauri/src/agent.rs` starts Claude Code / Codex through the
     login shell and relays their JSON lines to the chat window (`src/chat/` and `chat.html`); the conversation state is
     `src/lib/chat/chat.svelte.ts`. Reading each CLI's protocol is the shared chat engine

@@ -186,7 +186,7 @@ terminal:
 | `quick_translate.modifier` | `alt` | Held with Enter in the launcher to translate: `alt`, `ctrl`, `shift`, `meta` (`option`, `cmd` also read) |
 | `quick_translate.languages` | `[ja, en]` | Exactly two different languages, codes (`ja`, `en`, `fr`, …) or names |
 | `quick_translate.model` | `claude-haiku-5-5` | Anthropic model; not empty |
-| `quick_translate.api_key` | none: required | `op://…` (1Password reference) or `env:NAME`. A literal key is an error |
+| `quick_translate.api_key` | none: required | `op://vault/item/field` (1Password reference, at least those three parts) or `env:NAME`. A literal key is an error |
 | `quick_chat.modifier` | `meta` | Held with Enter in the launcher to open a chat with the typed text: same names as `quick_translate.modifier`. Must differ from `quick_translate.modifier` when both are written |
 | `quick_chat.provider` | `claude` | `claude` (Claude Code) or `codex` (Codex); the CLI must be installed and signed in. On Windows only `codex` starts (Claude Code's sandbox is not available there) |
 | `quick_chat.model` | `claude-sonnet-5-5` / `gpt-6.2-sol` (by provider) | The CLI's model name; not empty |
@@ -194,7 +194,8 @@ terminal:
 | `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks |
 
 Every key is optional; `quick_translate` (quick translation with Claude, off when absent) needs `api_key` when it is
-written. `quick_chat` is off when absent; `quick_chat: {}` turns it on with the defaults. Leave `inherit` off unless the
+written. `quick_chat` is off when absent; `quick_chat: {}` turns it on with the defaults. The settings window edits both
+sections too; turning one off there removes the section and its values from the file. Leave `inherit` off unless the
 user asks for it: with `inherit: true` the agent can use the user's MCP servers and hooks, which run outside its
 sandbox. With it off, Claude Code runs in its `default` permission mode: it reads files and runs some read-only
 commands without asking, asks in the chat window before editing files or running other commands, and its shell

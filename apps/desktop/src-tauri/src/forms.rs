@@ -3,11 +3,14 @@
 //! The form keeps every field of every command type, so switching the type in the form does not lose
 //! what was typed. Only the fields of the chosen type end up in the command.
 
+use flintkey_core::chat::{self, Provider, QuickChat};
 use flintkey_core::launch::TerminalApp;
 use flintkey_core::settings::{Display, Settings};
+use flintkey_core::translate::{self, KeySource, Modifier, QuickTranslate};
 use flintkey_core::{Action, Command, Os, Param};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsForm {
@@ -18,6 +21,177 @@ pub struct SettingsForm {
     pub opacity: u8,
     /// A terminal name, or `None` for the OS default.
     pub terminal: Option<String>,
+    pub quick_translate: QuickTranslateForm,
+    pub quick_chat: QuickChatForm,
+}
+
+/// `quick_translate`. The file has no key for "off" (the section is absent), so the form keeps the fields while it
+/// is off: turning it off and on again does not lose what was typed. They are saved only while it is on.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickTranslateForm {
+    pub enabled: bool,
+    /// `alt` / `ctrl` / `shift` / `meta`.
+    pub modifier: String,
+    pub languages: [String; 2],
+    pub model: String,
+    /// Where the API key comes from (`op://…` or `env:NAME`).
+    pub api_key: String,
+}
+
+/// `quick_chat`. Its fields are kept while it is off, like [`QuickTranslateForm`]'s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickChatForm {
+    pub enabled: bool,
+    /// `alt` / `ctrl` / `shift` / `meta`.
+    pub modifier: String,
+    /// `claude` / `codex`.
+    pub provider: String,
+    pub model: String,
+    /// Empty means the default folder.
+    pub directory: String,
+    pub inherit: bool,
+}
+
+// Someone can type the key itself where its source belongs. The save refuses it; this keeps it out of any output
+// of the form on the way there.
+impl fmt::Debug for QuickTranslateForm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QuickTranslateForm")
+            .field("enabled", &self.enabled)
+            .field("modifier", &self.modifier)
+            .field("languages", &self.languages)
+            .field("model", &self.model)
+            .field("api_key", &"<hidden>")
+            .finish()
+    }
+}
+
+/// Off, with what a section takes when its keys are not written.
+impl Default for QuickTranslateForm {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            modifier: translate::DEFAULT_MODIFIER.name().to_string(),
+            languages: translate::DEFAULT_LANGUAGES.map(str::to_string),
+            model: translate::DEFAULT_MODEL.to_string(),
+            api_key: String::new(),
+        }
+    }
+}
+
+/// Off, with what a section takes when its keys are not written.
+impl Default for QuickChatForm {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            modifier: chat::DEFAULT_MODIFIER.name().to_string(),
+            provider: Provider::Claude.name().to_string(),
+            model: Provider::Claude.default_model().to_string(),
+            directory: String::new(),
+            inherit: false,
+        }
+    }
+}
+
+fn modifier_named(name: &str, key: &str, problems: &mut Vec<String>) -> Option<Modifier> {
+    let found = Modifier::from_name(name.trim());
+    if found.is_none() {
+        problems.push(format!("`{key}`: unknown modifier `{name}`"));
+    }
+    found
+}
+
+/// A model name as the file would give it (trimmed), or a problem if nothing is typed.
+fn model_named(model: &str, key: &str, problems: &mut Vec<String>) -> Option<String> {
+    let model = model.trim();
+    if model.is_empty() {
+        problems.push(format!("`{key}` must not be empty"));
+        return None;
+    }
+    Some(model.to_string())
+}
+
+impl QuickTranslateForm {
+    fn from_settings(settings: Option<&QuickTranslate>) -> Self {
+        match settings {
+            None => Self::default(),
+            Some(settings) => Self {
+                enabled: true,
+                modifier: settings.modifier.name().to_string(),
+                languages: settings.languages.clone(),
+                model: settings.model.clone(),
+                api_key: settings.api_key.clone(),
+            },
+        }
+    }
+
+    /// `None` while it is off, or when a field cannot be saved (then `problems` says why).
+    fn to_settings(&self, problems: &mut Vec<String>) -> Option<QuickTranslate> {
+        if !self.enabled {
+            return None;
+        }
+        let modifier = modifier_named(&self.modifier, "quick_translate.modifier", problems);
+        let languages = translate::language_pair(&self.languages);
+        if languages.is_none() {
+            problems.push("`quick_translate.languages` must be two different languages".into());
+        }
+        let model = model_named(&self.model, "quick_translate.model", problems);
+        let api_key = KeySource::parse(&self.api_key).map(|_| self.api_key.clone());
+        if api_key.is_none() {
+            // The value is not repeated: it may be the key itself.
+            problems.push(
+                "`quick_translate.api_key` must be a 1Password reference (`op://vault/item/field`) or `env:NAME`, not the key itself"
+                    .into(),
+            );
+        }
+        Some(QuickTranslate {
+            modifier: modifier?,
+            languages: languages?,
+            model: model?,
+            api_key: api_key?,
+        })
+    }
+}
+
+impl QuickChatForm {
+    fn from_settings(settings: Option<&QuickChat>) -> Self {
+        match settings {
+            None => Self::default(),
+            Some(settings) => Self {
+                enabled: true,
+                modifier: settings.modifier.name().to_string(),
+                provider: settings.provider.name().to_string(),
+                model: settings.model.clone(),
+                directory: settings.directory.clone().unwrap_or_default(),
+                inherit: settings.inherit,
+            },
+        }
+    }
+
+    /// `None` while it is off, or when a field cannot be saved (then `problems` says why).
+    fn to_settings(&self, problems: &mut Vec<String>) -> Option<QuickChat> {
+        if !self.enabled {
+            return None;
+        }
+        let modifier = modifier_named(&self.modifier, "quick_chat.modifier", problems);
+        let provider = Provider::from_name(self.provider.trim());
+        if provider.is_none() {
+            problems.push(format!("`quick_chat.provider`: unknown provider `{}`", self.provider));
+        }
+        let model = model_named(&self.model, "quick_chat.model", problems);
+        let directory = self.directory.trim();
+        let anchored = directory.is_empty() || chat::is_anchored(directory);
+        if !anchored {
+            problems.push("`quick_chat.directory` must be an absolute path or start with `~`".into());
+        }
+        Some(QuickChat {
+            modifier: modifier?,
+            provider: provider?,
+            model: model?,
+            directory: anchored.then(|| Some(directory.to_string()).filter(|directory| !directory.is_empty()))?,
+            inherit: self.inherit,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,24 +262,50 @@ impl SettingsForm {
             display: settings.display.name().to_string(),
             opacity: settings.opacity,
             terminal: settings.terminal.map(|app| app.name().to_string()),
+            quick_translate: QuickTranslateForm::from_settings(settings.quick_translate.as_ref()),
+            quick_chat: QuickChatForm::from_settings(settings.quick_chat.as_ref()),
         }
     }
 
-    pub fn to_settings(&self) -> Result<Settings, String> {
-        let display = Display::from_name(&self.display).ok_or_else(|| format!("unknown display `{}`", self.display))?;
+    /// The settings the form describes, or every reason it cannot be saved. Text is trimmed where reading the
+    /// file trims it, so a form that was only loaded gives back the settings it was loaded from.
+    pub fn to_settings(&self) -> Result<Settings, Vec<String>> {
+        let mut problems = Vec::new();
+        let display = Display::from_name(&self.display);
+        if display.is_none() {
+            problems.push(format!("unknown display `{}`", self.display));
+        }
         let terminal = match self.terminal.as_deref().map(str::trim) {
             None | Some("") => None,
-            Some(name) => Some(TerminalApp::from_name(name).ok_or_else(|| format!("unknown terminal `{name}`"))?),
+            Some(name) => {
+                let found = TerminalApp::from_name(name);
+                if found.is_none() {
+                    problems.push(format!("unknown terminal `{name}`"));
+                }
+                found
+            }
         };
-        Ok(Settings {
-            hotkey: self.hotkey.trim().to_string(),
-            display,
-            opacity: self.opacity,
-            terminal,
-            // Not in the form: the caller keeps what the file has.
-            quick_translate: None,
-            quick_chat: None,
-        })
+        let quick_translate = self.quick_translate.to_settings(&mut problems);
+        let quick_chat = self.quick_chat.to_settings(&mut problems);
+        if let (Some(translate), Some(chat)) = (&quick_translate, &quick_chat)
+            && translate.modifier == chat.modifier
+        {
+            problems.push(format!(
+                "`quick_chat.modifier` must differ from `quick_translate.modifier` (both are `{}`)",
+                chat.modifier.name()
+            ));
+        }
+        match display {
+            Some(display) if problems.is_empty() => Ok(Settings {
+                hotkey: self.hotkey.trim().to_string(),
+                display,
+                opacity: self.opacity,
+                terminal,
+                quick_translate,
+                quick_chat,
+            }),
+            _ => Err(problems),
+        }
     }
 }
 
@@ -350,13 +550,220 @@ mod tests {
 
         // Assert
         assert_eq!(back, Ok(settings));
-        assert_eq!(bad.to_settings(), Err("unknown display `left`".into()));
+        assert_eq!(bad.to_settings(), Err(vec!["unknown display `left`".to_string()]));
         let default_terminal = SettingsForm {
-            hotkey: "alt+space".into(),
-            display: "cursor".into(),
-            opacity: 95,
             terminal: Some(String::new()),
+            ..plain_form()
         };
         assert_eq!(default_terminal.to_settings().unwrap().terminal, None);
+    }
+
+    fn plain_form() -> SettingsForm {
+        SettingsForm::from_settings(&Settings::default())
+    }
+
+    fn translate_on() -> QuickTranslateForm {
+        QuickTranslateForm {
+            enabled: true,
+            api_key: "env:EXAMPLE_KEY".into(),
+            ..QuickTranslateForm::default()
+        }
+    }
+
+    fn chat_on() -> QuickChatForm {
+        QuickChatForm {
+            enabled: true,
+            ..QuickChatForm::default()
+        }
+    }
+
+    #[test]
+    fn the_quick_sections_survive_a_trip_through_the_form_as_the_file_reads_them() {
+        // Arrange: what the parser gives for sections with every key, with defaults only, and without the sections.
+        let sources = [
+            "quick_translate:\n  modifier: cmd\n  languages: [en, French]\n  model: example-model\n  api_key: op://Private/Example/credential\nquick_chat:\n  modifier: ctrl\n  provider: codex\n  model: example-chat-model\n  directory: ~/notes\n  inherit: true\n",
+            "quick_translate:\n  api_key: env:EXAMPLE_KEY\nquick_chat: {}\n",
+            "quick_chat:\n  provider: codex\n",
+            "hotkey: alt+space\n",
+        ];
+
+        for source in sources {
+            let settings = flintkey_core::settings::parse_settings(source).unwrap();
+
+            // Act
+            let back = SettingsForm::from_settings(&settings).to_settings();
+
+            // Assert
+            assert_eq!(back, Ok(settings), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_section_that_is_off_is_not_saved_and_its_fields_are_not_read() {
+        // Arrange: fields that could not be saved if the sections were on.
+        let form = SettingsForm {
+            quick_translate: QuickTranslateForm {
+                enabled: false,
+                modifier: "fn".into(),
+                languages: ["ja".into(), "ja".into()],
+                model: String::new(),
+                api_key: String::new(),
+            },
+            quick_chat: QuickChatForm {
+                enabled: false,
+                modifier: "fn".into(),
+                provider: "other".into(),
+                model: String::new(),
+                directory: "notes".into(),
+                inherit: true,
+            },
+            ..plain_form()
+        };
+
+        // Act
+        let settings = form.to_settings().unwrap();
+
+        // Assert
+        assert_eq!((settings.quick_translate, settings.quick_chat), (None, None));
+    }
+
+    #[test]
+    fn turning_a_section_on_saves_what_its_fields_say() {
+        // Arrange
+        let form = SettingsForm {
+            quick_translate: QuickTranslateForm {
+                languages: [" en ".into(), "fr".into()],
+                model: " example-model ".into(),
+                ..translate_on()
+            },
+            quick_chat: QuickChatForm {
+                directory: " ~/notes ".into(),
+                ..chat_on()
+            },
+            ..plain_form()
+        };
+        let default_folder = SettingsForm {
+            quick_chat: QuickChatForm {
+                directory: "  ".into(),
+                ..chat_on()
+            },
+            ..plain_form()
+        };
+
+        // Act
+        let settings = form.to_settings().unwrap();
+        let default_folder = default_folder.to_settings().unwrap();
+
+        // Assert
+        assert_eq!(
+            settings.quick_translate,
+            Some(QuickTranslate {
+                modifier: Modifier::Alt,
+                languages: ["en".into(), "fr".into()],
+                model: "example-model".into(),
+                api_key: "env:EXAMPLE_KEY".into(),
+            })
+        );
+        assert_eq!(
+            settings.quick_chat,
+            Some(QuickChat {
+                modifier: Modifier::Meta,
+                provider: Provider::Claude,
+                model: "claude-sonnet-5-5".into(),
+                directory: Some("~/notes".into()),
+                inherit: false,
+            })
+        );
+        assert_eq!(default_folder.quick_chat.unwrap().directory, None);
+    }
+
+    #[test]
+    fn every_problem_of_the_quick_sections_is_reported_and_the_key_is_never_repeated() {
+        // Arrange
+        let form = SettingsForm {
+            quick_translate: QuickTranslateForm {
+                enabled: true,
+                modifier: "fn".into(),
+                languages: ["ja".into(), "Japanese".into()],
+                model: " ".into(),
+                api_key: "sk-secret-value".into(),
+            },
+            quick_chat: QuickChatForm {
+                enabled: true,
+                modifier: "hyper".into(),
+                provider: "other".into(),
+                model: String::new(),
+                directory: "notes".into(),
+                inherit: false,
+            },
+            ..plain_form()
+        };
+
+        // Act
+        let problems = form.to_settings().unwrap_err();
+
+        // Assert
+        assert_eq!(
+            problems,
+            [
+                "`quick_translate.modifier`: unknown modifier `fn`",
+                "`quick_translate.languages` must be two different languages",
+                "`quick_translate.model` must not be empty",
+                "`quick_translate.api_key` must be a 1Password reference (`op://vault/item/field`) or `env:NAME`, not the key itself",
+                "`quick_chat.modifier`: unknown modifier `hyper`",
+                "`quick_chat.provider`: unknown provider `other`",
+                "`quick_chat.model` must not be empty",
+                "`quick_chat.directory` must be an absolute path or start with `~`",
+            ]
+        );
+        assert!(!format!("{form:?}").contains("sk-secret-value"));
+    }
+
+    #[test]
+    fn the_two_sections_need_different_modifiers_only_while_both_are_on() {
+        // Arrange
+        let both = |translate_enabled: bool| SettingsForm {
+            quick_translate: QuickTranslateForm {
+                enabled: translate_enabled,
+                modifier: "cmd".into(),
+                ..translate_on()
+            },
+            quick_chat: chat_on(),
+            ..plain_form()
+        };
+
+        // Act
+        let both_on = both(true).to_settings();
+        let translate_off = both(false).to_settings();
+
+        // Assert
+        assert_eq!(
+            both_on,
+            Err(vec![
+                "`quick_chat.modifier` must differ from `quick_translate.modifier` (both are `meta`)".to_string()
+            ])
+        );
+        assert!(translate_off.is_ok(), "{translate_off:?}");
+    }
+
+    #[test]
+    fn what_is_typed_as_the_source_of_the_key_never_appears_in_debug_output() {
+        // Arrange: a key typed where the source belongs, alone and after the start of a reference.
+        for typed in ["sk-secret-value", "op://sk-secret-value"] {
+            let form = SettingsForm {
+                quick_translate: QuickTranslateForm {
+                    api_key: typed.into(),
+                    ..translate_on()
+                },
+                ..plain_form()
+            };
+
+            // Act
+            let (shown, saved) = (format!("{form:?}"), form.to_settings());
+
+            // Assert
+            assert!(!shown.contains("sk-secret-value"), "{shown}");
+            assert!(saved.is_err(), "{typed} was accepted");
+        }
     }
 }

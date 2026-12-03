@@ -6,10 +6,11 @@
 use crate::forms::{CommandForm, SettingsForm};
 use crate::hotkeys;
 use crate::{AppState, sync_hotkeys};
+use flintkey_core::chat::{self, Provider};
 use flintkey_core::launch::{self, Machine};
 use flintkey_core::secrets::OnePassword;
 use flintkey_core::store::{StoreError, StoredCommand};
-use flintkey_core::{Command, Os, hotkey, parse_command, settings};
+use flintkey_core::{Command, Os, hotkey, parse_command, settings, translate};
 use serde::Serialize;
 use std::path::Path;
 use tauri::{AppHandle, Emitter, State};
@@ -41,6 +42,30 @@ pub struct SettingsPage {
     problems: Problems,
     config_dir: String,
     os: &'static str,
+    /// The CLIs quick chat can run.
+    providers: Vec<ProviderChoice>,
+    /// Language codes quick translation shows by name, as `(code, name)`. Other languages can be typed.
+    languages: &'static [(&'static str, &'static str)],
+    /// Where quick chat runs when `quick_chat.directory` is not written.
+    chat_directory: String,
+}
+
+#[derive(Serialize)]
+struct ProviderChoice {
+    name: &'static str,
+    label: &'static str,
+    /// The model the file takes for this provider when `quick_chat.model` is not written.
+    default_model: &'static str,
+}
+
+/// The form for the text of `settings.yaml`, and whether that text can be read (if not, the form shows
+/// `last_read`). The form comes from the very text the page sends back with a save: made from an earlier reading,
+/// it could differ from that text, pass the check for outside changes, and put old values back.
+fn form_of(source: &str, last_read: &settings::Settings) -> (SettingsForm, bool) {
+    match settings::parse_settings(source) {
+        Ok(read) => (SettingsForm::from_settings(&read), true),
+        Err(_) => (SettingsForm::from_settings(last_read), false),
+    }
 }
 
 fn settings_page_of(state: &AppState) -> SettingsPage {
@@ -60,13 +85,26 @@ fn settings_page_of(state: &AppState) -> SettingsPage {
             .cloned(),
     );
     let source = session.store().read_settings_source().unwrap_or_default();
+    let (form, readable) = form_of(&source, session.settings());
     SettingsPage {
-        form: SettingsForm::from_settings(session.settings()),
-        readable: settings::parse_settings(&source).is_ok(),
+        form,
+        readable,
         source,
         problems: found,
         config_dir: session.config_dir().display().to_string(),
         os: session.os().name(),
+        providers: Provider::ALL
+            .into_iter()
+            .map(|provider| ProviderChoice {
+                name: provider.name(),
+                label: provider.label(),
+                default_model: provider.default_model(),
+            })
+            .collect(),
+        languages: translate::LANGUAGES,
+        chat_directory: chat::working_directory(None, &state.home, &state.state_dir)
+            .display()
+            .to_string(),
     }
 }
 
@@ -114,18 +152,17 @@ pub fn settings_save(
     form: SettingsForm,
     base: String,
 ) -> Result<SettingsPage, Problems> {
-    let mut settings = form.to_settings().map_err(|problem| vec![problem])?;
+    let settings = form.to_settings()?;
     check_launcher_hotkey(&settings)?;
     let current = read_if_exists(&settings_path(&state))?;
     refuse_changed(Some(current.as_deref().unwrap_or("")), Some(&base), "settings.yaml")?;
-    let Ok(on_disk) = settings::parse_settings(current.as_deref().unwrap_or("")) else {
+    // The form was filled from the last settings that could be read, not from a file that cannot be: saving would
+    // replace the whole file with those.
+    if settings::parse_settings(current.as_deref().unwrap_or("")).is_err() {
         return Err(vec![
             "settings.yaml has problems; fix it with Edit as YAML first".into(),
         ]);
-    };
-    // The form has no quick translation or quick chat settings: keep the file's.
-    settings.quick_translate = on_disk.quick_translate;
-    settings.quick_chat = on_disk.quick_chat;
+    }
     {
         let session = state.session.lock().unwrap();
         session.store().save_settings(&settings).map_err(problems)?;
@@ -559,12 +596,33 @@ pub fn open_keyboard_settings() -> Result<(), Problems> {
 /// Opens the settings window. Used by the launcher (⌘, / Ctrl+,).
 #[tauri::command]
 pub fn open_settings(app: AppHandle) {
-    crate::show_settings(&app);
+    crate::show_settings(&app, None);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_form_shows_the_text_it_is_sent_with_not_an_earlier_reading() {
+        // Arrange: the file changed between the reading the session holds and the text that was read for the page.
+        let earlier = settings::parse_settings("quick_chat:\n  inherit: true\n").unwrap();
+        let now = "window:\n  opacity: 80\nquick_chat:\n  inherit: false\n";
+
+        // Act
+        let (form, readable) = form_of(now, &earlier);
+        let (stale, unreadable) = form_of("window: [", &earlier);
+
+        // Assert
+        assert!(readable);
+        assert_eq!(
+            form,
+            SettingsForm::from_settings(&settings::parse_settings(now).unwrap())
+        );
+        assert!(!form.quick_chat.inherit);
+        assert!(!unreadable);
+        assert_eq!(stale, SettingsForm::from_settings(&earlier));
+    }
 
     #[test]
     fn a_save_is_refused_when_the_file_is_not_the_one_the_window_loaded() {

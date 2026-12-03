@@ -22,9 +22,9 @@ pub struct Settings {
     pub opacity: u8,
     /// `None` uses the OS default terminal.
     pub terminal: Option<TerminalApp>,
-    /// `None`: quick translation is off. The settings window does not edit it; saving keeps what the file has.
+    /// `None`: quick translation is off.
     pub quick_translate: Option<QuickTranslate>,
-    /// `None`: quick chat is off. The settings window does not edit it; saving keeps what the file has.
+    /// `None`: quick chat is off.
     pub quick_chat: Option<QuickChat>,
 }
 
@@ -187,32 +187,23 @@ fn quick_translate(raw: Spanned<RawQuickTranslate>, problems: &mut Vec<Diagnosti
     let (line, column) = (raw.referenced.line(), raw.referenced.column());
     let section = raw.value;
     let modifier = match section.modifier {
-        None => Modifier::Alt,
+        None => translate::DEFAULT_MODIFIER,
         Some(name) => Modifier::from_name(&name.value).unwrap_or_else(|| {
             problems.push(unknown_modifier(&name));
-            Modifier::Alt
+            translate::DEFAULT_MODIFIER
         }),
     };
     let languages = match section.languages {
-        None => Some(["ja".to_string(), "en".to_string()]),
+        None => Some(translate::DEFAULT_LANGUAGES.map(str::to_string)),
         Some(list) => {
-            let trimmed: Vec<String> = list.value.iter().map(|language| language.trim().to_string()).collect();
-            match <[String; 2]>::try_from(trimmed) {
-                Ok(pair)
-                    if pair.iter().all(|language| !language.is_empty())
-                        && !translate::language_name(&pair[0])
-                            .eq_ignore_ascii_case(translate::language_name(&pair[1])) =>
-                {
-                    Some(pair)
-                }
-                _ => {
-                    problems.push(problem_at(
-                        &list,
-                        "`languages` must be two different languages".to_string(),
-                    ));
-                    None
-                }
+            let pair = translate::language_pair(&list.value);
+            if pair.is_none() {
+                problems.push(problem_at(
+                    &list,
+                    "`languages` must be two different languages".to_string(),
+                ));
             }
+            pair
         }
     };
     let model = match section.model {
@@ -228,7 +219,8 @@ fn quick_translate(raw: Spanned<RawQuickTranslate>, problems: &mut Vec<Diagnosti
             problems.push(Diagnostic::at(
                 line,
                 column,
-                "`quick_translate` needs `api_key`: a 1Password reference (`op://…`) or `env:NAME`".to_string(),
+                "`quick_translate` needs `api_key`: a 1Password reference (`op://vault/item/field`) or `env:NAME`"
+                    .to_string(),
             ));
             String::new()
         }
@@ -236,7 +228,8 @@ fn quick_translate(raw: Spanned<RawQuickTranslate>, problems: &mut Vec<Diagnosti
             // Do not repeat the value: it may be the key itself.
             problems.push(problem_at(
                 &key,
-                "`api_key` must be a 1Password reference (`op://…`) or `env:NAME`, not the key itself".to_string(),
+                "`api_key` must be a 1Password reference (`op://vault/item/field`) or `env:NAME`, not the key itself"
+                    .to_string(),
             ));
             String::new()
         }

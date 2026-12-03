@@ -1,11 +1,41 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Os } from '../lib/hotkey';
 
+/** `quick_translate`. The fields are kept while it is off, and saved only while it is on. */
+export interface QuickTranslateForm {
+  enabled: boolean;
+  modifier: string;
+  languages: [string, string];
+  model: string;
+  /** Where the API key comes from (`op://…` or `env:NAME`), never the key. */
+  api_key: string;
+}
+
+/** `quick_chat`. The fields are kept while it is off, and saved only while it is on. */
+export interface QuickChatForm {
+  enabled: boolean;
+  modifier: string;
+  provider: string;
+  model: string;
+  /** Empty means the default folder. */
+  directory: string;
+  inherit: boolean;
+}
+
 export interface SettingsForm {
   hotkey: string;
   display: string;
   opacity: number;
   terminal: string | null;
+  quick_translate: QuickTranslateForm;
+  quick_chat: QuickChatForm;
+}
+
+export interface ProviderChoice {
+  name: string;
+  label: string;
+  /** The model the file takes for this provider when `quick_chat.model` is not written. */
+  default_model: string;
 }
 
 export interface SettingsPage {
@@ -15,6 +45,30 @@ export interface SettingsPage {
   config_dir: string;
   os: Os;
   readable: boolean;
+  providers: ProviderChoice[];
+  /** Language codes shown by name, as `[code, name]`. */
+  languages: [string, string][];
+  /** Where quick chat runs when no folder is set. */
+  chat_directory: string;
+}
+
+/** Shown until the settings have loaded. */
+export const emptySettings = (): SettingsForm => ({
+  hotkey: '',
+  display: 'cursor',
+  opacity: 95,
+  terminal: null,
+  quick_translate: { enabled: false, modifier: 'alt', languages: ['', ''], model: '', api_key: '' },
+  quick_chat: { enabled: false, modifier: 'meta', provider: 'claude', model: '', directory: '', inherit: false },
+});
+
+export interface AboutInfo {
+  version: string;
+  /** When the app was built, in seconds since 1970 (UTC). */
+  built_at: number;
+  /** The abbreviation of this machine's time zone at that moment, when the OS has one. */
+  zone: string | null;
+  repository: string;
 }
 
 export interface HotkeyCheck {
@@ -122,4 +176,6 @@ export const api = {
   launchAtLoginSet: (enabled: boolean) => invoke<boolean>('launch_at_login_set', { enabled }),
   reveal: (id: string | null) => invoke<void>('reveal', { id }),
   openKeyboardSettings: () => invoke<void>('open_keyboard_settings'),
+  aboutInfo: () => invoke<AboutInfo>('about_info'),
+  openRepository: () => invoke<void>('open_repository'),
 };
