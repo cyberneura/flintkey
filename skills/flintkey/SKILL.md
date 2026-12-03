@@ -194,6 +194,12 @@ terminal:
 | `quick_chat.model` | `claude-sonnet-5-5` / `gpt-6.2-sol` / `system` (by provider) | The CLI's model name; not empty |
 | `quick_chat.directory` | `chat` in Flintkey's state folder | Where the agent runs: an absolute path or `~/…`; must already exist. Not used by `fm` |
 | `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks. Not used by `fm` |
+| `send_to` | Search Google, Send to ChatGPT, Send to Claude, Send to Spotlight | A list of where the typed text can be sent. The launcher offers them when nothing matches what is typed. `send_to: []` offers nothing; writing the key replaces the defaults, so repeat the ones to keep |
+| `send_to[].title` | none: required | The row's title |
+| `send_to[].url` | | A web address with `{query}` where the text goes (percent-encoded) |
+| `send_to[].run` | | A shell command with `{query}` (quoted as one argument) |
+| `send_to[].spotlight` | | `true`: Spotlight's results in Finder (macOS only; left out elsewhere). Each destination has exactly one of `url`, `run`, `spotlight: true` |
+| `send_to[].modifier` | none | Keys that send to it with Enter at any time, written like `quick_translate.modifier`; must not overlap the quick features' keys or an earlier destination's |
 
 Every key is optional; `quick_translate` (quick translation, off when absent) needs no key: `quick_translate: {}`
 translates with Claude Code. `quick_chat` is off when absent; `quick_chat: {}` turns it on with the defaults. The settings window edits both
@@ -333,9 +339,25 @@ the whole configuration: reread what you wrote against the rules above, and tell
   arguments.
 - Flintkey's own settings are in the launcher without any file, on every OS: Flintkey Settings (`flintkey`,
   `config`), Flintkey Commands (`commands`), Add New Command… (`new command`, `add command`, optionally followed by
-  the title or a web address for the new command), Quick Translation Settings, Quick Chat Settings, About Flintkey
-  and Open Flintkey Config Folder (`config folder`). Do not name a command file `flintkey:<something>`, and expect
-  a command whose keyword is one of those to share the first rows with them.
+  the title or a web address for the new command), Quick Translation Settings, Quick Chat Settings, Send To Settings
+  (`destinations`), About Flintkey and Open Flintkey Config Folder (`config folder`). Do not name a command file
+  `flintkey:<something>` or `send:<something>`, and expect a command whose keyword is one of those to share the
+  first rows with them.
+- To send typed text somewhere (a search, a chat, a script), add a destination to `send_to` rather than a command
+  with a keyword, unless the user asks for a keyword: the user types first and chooses the destination afterwards.
+  The built-in destinations, to repeat when writing the key:
+
+  ```yaml
+  send_to:
+    - title: Search Google
+      url: https://www.google.com/search?q={query}
+    - title: Send to ChatGPT
+      url: https://chatgpt.com/?q={query}
+    - title: Send to Claude
+      url: https://claude.ai/new?q={query}
+    - title: Send to Spotlight
+      spotlight: true
+  ```
 
 After writing, tell the user which files you created or changed, what each command runs, and what `check` printed.
 

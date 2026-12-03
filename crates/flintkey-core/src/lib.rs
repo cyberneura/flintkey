@@ -20,6 +20,7 @@ pub mod params;
 pub mod paths;
 pub mod search;
 pub mod secrets;
+pub mod send;
 pub mod settings;
 pub mod store;
 pub mod system;

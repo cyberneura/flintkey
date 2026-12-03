@@ -50,6 +50,8 @@ pub struct SettingsPage {
     languages: &'static [(&'static str, &'static str)],
     /// Where quick chat runs when `quick_chat.directory` is not written.
     chat_directory: String,
+    /// The destinations `send_to` has when it is not written, for putting them back.
+    send_to_defaults: Vec<crate::forms::SendToForm>,
 }
 
 #[derive(Serialize)]
@@ -132,6 +134,7 @@ fn settings_page_of(state: &AppState) -> SettingsPage {
         chat_directory: chat::working_directory(None, &state.home, &state.state_dir)
             .display()
             .to_string(),
+        send_to_defaults: SettingsForm::from_settings(&settings::Settings::default()).send_to,
     }
 }
 
@@ -611,6 +614,13 @@ fn reveal_path(path: &Path, select: bool) -> std::io::Result<()> {
     } else {
         open::that_detached(path.parent().unwrap_or(path))
     }
+}
+
+/// The warnings of each destination of `send_to` as typed, in order: a command whose `{query}` stands where the
+/// text cannot be quoted.
+#[tauri::command]
+pub fn send_to_warnings(destinations: Vec<crate::forms::SendToForm>) -> Vec<Vec<String>> {
+    destinations.iter().map(crate::forms::SendToForm::warnings).collect()
 }
 
 /// Asks for a folder with the system's folder picker, starting at `start` when that folder exists. Returns the

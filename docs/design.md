@@ -18,6 +18,7 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | Quick translation (`quick_translate`, modifier keys + Enter; the Anthropic API, Claude Code, Codex, fm or a script) | Implemented (not checked on a real machine; each translator was run for real from the tests) |
 | Quick chat (`quick_chat`, modifier keys + Enter opens a chat with Claude Code, Codex or fm) | Implemented (not checked on a real machine; `fm respond` itself was run for real) |
 | Several modifier keys, and the left or right key of a pair, for the quick features | Implemented (not checked on a real machine: the page was driven with synthetic key events in Chromium, not WebKit) |
+| Send to (`send_to`: a web search, AI chats, Spotlight or a script, offered when nothing matches; optional modifier keys) | Implemented (not checked on a real machine: in particular, the Spotlight call was never made) |
 | Migration from Alfred (`import-alfred` in the CLI) | Implemented |
 | Checking the configuration from the command line (`flintkey-desktop check`) | Implemented |
 | Skill for AI coding agents that edit the configuration (`skills/flintkey`) | Implemented |
@@ -169,10 +170,12 @@ A white background is never shown, not even for a moment.
 | Enter | Run and hide the window. If the command needs a value that is not typed yet, fill in its keyword instead (see [Parameters](#parameters)). On the calculator's row, copy the result (see [Calculator](#calculator)). While a quick translation is shown, copy it |
 | The `quick_translate` modifier keys + Enter | Translate the input (see [Quick translation](#quick-translation)) |
 | The `quick_chat` modifier keys + Enter | Start a chat with the input as the first message (see [Quick chat](#quick-chat)) |
+| The modifier keys of a `send_to` destination + Enter | Send the input there (see [Send to](#send-to)) |
 | Esc | Hide the window |
 
 - Keys during IME composition (including the Enter that commits) are not treated as launcher controls.
 - A candidate row can also be run by clicking it.
+- When nothing matches what is typed, the list offers where the text can be sent (see [Send to](#send-to)).
 - Enter runs only after the search results for the typed text are reflected in the list.
 - When the input is a command's keyword (alone or followed by values), the parameters still to type are shown
   faintly after the text (`github <repo>`), and the command's help is shown below the input.
@@ -520,6 +523,12 @@ quick_chat:
   modifier: meta
   provider: claude
   directory: ~/notes
+send_to:
+  - title: Search Google
+    url: https://www.google.com/search?q={query}
+    modifier: ctrl
+  - title: Send to Spotlight
+    spotlight: true
 ```
 
 | Key | Default | Description |
@@ -535,13 +544,16 @@ quick_chat:
 | `quick_translate.model` | `claude-haiku-5-5` (anthropic, claude) / `gpt-6.2-sol` (codex) / `system` (fm) | The model, as the provider names it; not empty. A script has none |
 | `quick_translate.api_key` | none; `anthropic` needs it | Where the Anthropic API key comes from: a 1Password reference (`op://vault/item/field`; fewer parts are refused) or `env:NAME`. The key itself is refused whatever the provider (the folder is meant to be shared with Git) and is never repeated in an error |
 | `quick_translate.run` | none; `script` needs it | The shell command that translates, run like a `type: script` command |
-
 | `quick_chat` | absent (off) | Turns on [quick chat](#quick-chat). `quick_chat: {}` turns it on with the defaults |
 | `quick_chat.modifier` | `meta` | The keys held with Enter, written like `quick_translate.modifier`. The two must not overlap when both are on |
 | `quick_chat.provider` | `claude` | `claude` (Claude Code) / `codex` (Codex) / `fm` (Apple Foundation Models, the model on the Mac; macOS 27 and later) |
 | `quick_chat.model` | `claude-sonnet-5-5` (claude) / `gpt-6.2-sol` (codex) / `system` (fm) | The model, as the CLI names it; not empty |
 | `quick_chat.directory` | `chat` in the state folder | The folder the agent runs in: an absolute path or one starting with `~`. Must exist (the default folder is made on first use). Not used by `fm` |
 | `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks (see [Quick chat](#quick-chat)). Not used by `fm` |
+| `send_to` | four destinations (see [Send to](#send-to)) | Where the typed text can be sent, in the order offered. `send_to: []` offers nothing |
+| `send_to[].title` | required | The row's title |
+| `send_to[].url` / `run` / `spotlight` | exactly one | `url`: a web address with `{query}`. `run`: a shell command with `{query}`. `spotlight: true`: Spotlight's results (macOS) |
+| `send_to[].modifier` | none | Keys that send to it with Enter, written like `quick_translate.modifier`. Must not overlap those of the quick features that are on, or of a destination before it |
 
 The settings window has a switch for each of `quick_translate` and `quick_chat`. Off is the section being absent:
 turning one off and saving removes the section and its values from the file.
@@ -711,7 +723,9 @@ Loading:
   hop at a time (at most 5) and each hop is checked the same way. For a host other than the site's, the name is
   resolved first, refused if any address is not public, and the connection is pinned to the checked address
   (`curl --resolve`), so the name cannot resolve differently in between. URLs with credentials are refused. A favicon is looked up only when its row is shown; this sends a request to the site of every
-  `type: url` command that appears in the list.
+  `type: url` command that appears in the list, and of every `send_to` destination with a `url` when those are
+  offered (the built-in ones included: www.google.com, chatgpt.com and claude.ai). Only the site's root is asked
+  for, never the typed text.
 - Images from the web (favicons and `https://` icons) are fetched with `curl` (5 second limit) and kept in
   `icon-cache/` in the state folder. They are fetched again after 7 days; until that succeeds the old one is shown.
 - A picture that does not load is not tried again for 5 minutes. Changing a file in the configuration folder
@@ -771,6 +785,7 @@ listed only once something is typed.
 | Add New Command… | `new command`, `add command` | Opens Commands with a new command started. What is typed after the keyword fills it in: a web address (`add command https://example.com/wiki`) becomes the URL to open, anything else (`add command Team Wiki`) the title |
 | Quick Translation Settings | `quick translation` | Opens the settings window on Quick translation |
 | Quick Chat Settings | `quick chat` | Opens the settings window on Quick chat |
+| Send To Settings | `destinations` (not `send to`, so `se` still ranks System Settings first) | Opens the settings window on Send to |
 | About Flintkey | `about flintkey`, `version` | Opens the settings window on About |
 | Open Flintkey Config Folder | `config folder` | Opens the configuration folder in the file manager |
 
@@ -972,6 +987,40 @@ contain, and `directory` and `inherit` are not used.
   another conversation with no transcript.
 - An answer has no time limit, as with the agents; Stop ends one that hangs.
 
+## Send to
+
+The text typed in the launcher can be handed to something else: a web search, an AI chat on the web, Spotlight, a
+script (`crates/flintkey-core/src/send.rs`). The text is typed first and where it goes is chosen afterwards; no
+prefix or keyword is needed.
+
+- When nothing matches what is typed (no command, app or calculation), the list shows the destinations of
+  `send_to` instead, in their order. They are rows like any other: the arrow keys choose, Enter sends. Uses are not
+  counted. A row's id is `send:`, its position, and a mark of its title and target: the list is shown before it is
+  chosen from, and if the settings change in between, the app refuses to send rather than send to whatever stands at
+  that position now.
+- A destination with `modifier` can also be sent to at any time, with those keys and Enter, whatever the list shows.
+  While the keys are held and something is typed, a line below the input says so (`⌃↵ Search Google`). The keys
+  follow the rules of [the quick features' keys](#modifier-keys-of-the-quick-features), and must not overlap theirs.
+- Without `send_to` in the file there are four: Search Google (`https://www.google.com/search?q={query}`), Send to
+  ChatGPT (`https://chatgpt.com/?q={query}`), Send to Claude (`https://claude.ai/new?q={query}`) and Send to
+  Spotlight. A file without the key gains it only when the list differs from these. The list is the same on every OS, so a
+  shared file means the same everywhere; a machine leaves out what it does not have (Spotlight off macOS).
+- `url`: `{query}` is replaced by the text, percent-encoded, and the address is opened like a `type: url` command.
+  A web address shows its site's icon.
+- `run`: `{query}` is replaced by the text, quoted as one argument for the shell, and the command is run like a
+  `type: script` command (see [Parameters](#parameters) for the quoting). Where the text cannot be quoted (inside
+  `$(…)` within double quotes, after a here-document, …) the destination still works, with the same warning a
+  command file gets: in the Send to pane under the command, and from `check`. As for commands, nothing is reported
+  once the shell has started, and a failure to start shows what could not be started.
+- `spotlight: true`: the system is asked to show Spotlight's results for the text
+  (`NSWorkspace.showSearchResults(forQueryString:)`), which it does in a Finder window. The Spotlight panel itself
+  has no way to be opened with text.
+- A destination needs `title` and exactly one of `url`, `run` and `spotlight: true`; `url` and `run` must contain
+  `{query}`. Problems are reported at the destination's line.
+- Saving edits the list table by table: a destination that did not change keeps its text and the comments around
+  it. A list added to a file that had none is written with its items at the start of the line, where a new file
+  indents them; both read the same.
+
 ## App search
 
 On macOS, installed apps are searched along with the commands, without a command file for each
@@ -1065,7 +1114,7 @@ Plugins will be external processes (any language, a crash does not stop the main
 
 Opened from the tray menu (Settings…, or About Flintkey for the About pane), with ⌘, (Ctrl+, elsewhere) in the
 launcher, or with one of the launcher's [built-in commands](#built-in-commands-for-flintkey-itself). The panes are,
-in order: General, Commands, one per quick feature (Quick translation, Quick chat), About. Everything it changes is
+in order: General, Commands, one per quick feature (Quick translation, Quick chat), Send to, About. Everything it changes is
 written
 to the YAML files through `Store`, so hand-written comments and formatting survive (see "Saving"). A file can also be
 edited as raw YAML in the same window; text that is not valid is refused and nothing is written.
@@ -1088,7 +1137,7 @@ it inline before any stylesheet loads.
 
 ### Quick translation, Quick chat
 
-A pane for each quick feature: a switch, and under it the keys of `quick_translate` (the keys held with Enter,
+A pane for each quick feature (and one for `send_to`, see below): a switch, and under it the keys of `quick_translate` (the keys held with Enter,
 languages, what to translate with, and, as that needs them, the model, the source of the API key or the script's
 command) or `quick_chat` (the keys held with Enter, AI, model, folder and
 `inherit`).
@@ -1115,12 +1164,24 @@ command) or `quick_chat` (the keys held with Enter, AI, model, folder and
   finds them. A key typed where its source belongs is refused whatever the translator, and its field stays shown
   until it is cleared.
 
+### Send to
+
+The destinations of `send_to`, each with its title, what it is (a web address, a command, or Spotlight on macOS),
+the address or the command, and optional keys (the same menus as the quick features, with "no keys" allowed).
+
+- Add, remove and move up or down; the launcher offers them in this order. Restore the defaults puts the four
+  built-in ones back; with exactly those, saving leaves the key out of the file.
+- The address and the command are both kept while editing, so switching between them does not lose what was typed;
+  only the chosen one is saved.
+- It edits `settings.yaml`, so it shares the form and the Save of General and the quick panes. Keys that would also
+  start a quick feature or another destination are refused when saving.
+
 ### About
 
 The app's icon and name, the two lines below, a one-line description, and the repository (opened in the browser):
 
 ```
-Version 0.21.0
+Version 0.22.0
 (2026-12-03 10:20 JST)
 ```
 
