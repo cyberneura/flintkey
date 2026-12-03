@@ -170,10 +170,11 @@ struct TranslateView {
     languages: [TranslateLanguage; 2],
     /// Whether this OS can read a translation aloud.
     speak: bool,
-    /// What translates, and with which model. The page shows neither: an answer shown under other settings goes
-    /// away when these change, like the rest.
+    /// What translates: the provider, its model, a script's command. The page shows none of them: an answer shown
+    /// under other settings goes away when these change, like the rest.
     provider: &'static str,
     model: String,
+    run: Option<String>,
 }
 
 fn translate_view(session: &Session) -> Option<TranslateView> {
@@ -190,6 +191,11 @@ fn translate_view(session: &Session) -> Option<TranslateView> {
             speak: Os::current() != Os::Linux,
             provider: settings.provider.name(),
             model: settings.model.clone(),
+            // Only what the provider uses: a command kept for later changes nothing.
+            run: settings
+                .run
+                .clone()
+                .filter(|_| settings.provider == flintkey_core::translate::Translator::Script),
         })
 }
 
