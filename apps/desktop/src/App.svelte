@@ -6,6 +6,7 @@
   import TypeIcon from './lib/TypeIcon.svelte';
   import { intentFor, moveSelection } from './lib/keys';
   import { latestOnly } from './lib/latest';
+  import { menuKey, placeMenu } from './lib/menu';
   import { chatHint, type ChatSettings } from './lib/chat-key';
   import {
     enterFit,
@@ -34,6 +35,8 @@
     params: Param[];
     /** Whether it has help to show below the input. */
     help: boolean;
+    /** Whether it comes from a command file, which the settings window can open. */
+    editable: boolean;
   }
 
   /** The id of the calculator's row (`calc::ID` in the core). */
@@ -134,6 +137,48 @@
   let blocked = $state(false);
 
   const current = $derived<Row | undefined>(rows[selected]);
+
+  interface MenuItem {
+    label: string;
+    /** The key that does the same in the launcher, shown on the right. */
+    key?: string;
+    act: () => void;
+  }
+  /**
+   * The context menu of a row, opened with a right click. Keys move in it while it is open. Its items act on the row
+   * it was opened on (by id), so a list that changes meanwhile does not move them to another row.
+   */
+  let menu = $state<{ x: number; y: number; items: MenuItem[]; active: number } | null>(null);
+  let menuWidth = $state(0);
+  let menuHeight = $state(0);
+  const menuPlace = $derived(
+    menu ? placeMenu(menu.x, menu.y, menuWidth, menuHeight, window.innerWidth, window.innerHeight) : null,
+  );
+
+  function openMenu(event: MouseEvent, row: Row, index: number) {
+    event.preventDefault();
+    if (!row.editable) {
+      menu = null;
+      return;
+    }
+    selected = index;
+    const items: MenuItem[] = [
+      { label: 'Run', key: '↵', act: () => run(row) },
+      {
+        label: 'Edit Command…',
+        act: () =>
+          invoke('edit_command', { id: row.id }).catch((error) => {
+            notices = [String(error)];
+          }),
+      },
+    ];
+    menu = { x: event.clientX, y: event.clientY, items, active: -1 };
+  }
+
+  function choose(item: MenuItem) {
+    menu = null;
+    item.act();
+  }
   const ghost = $derived(current && !composing ? hint(current.keywords, current.params, query) : '');
   /** The command whose keyword is typed, when it has help. */
   const helpFor = $derived(current?.help && afterKeyword(current.keywords, query) !== null ? current.id : null);
@@ -342,6 +387,13 @@
     }
   }
 
+  /**
+   * The Enter or Esc that closed the menu. Its repeats, until it is released, belong to the menu: held down, they
+   * would otherwise run the launcher's selected row or hide the window. Kept while the window is hidden (the key may
+   * still be held when it is shown again); a new press of the key, not a repeat, forgets it.
+   */
+  let menuClosedBy: string | null = null;
+
   let keydowns = 0;
   function onKeydown(event: KeyboardEvent) {
     keydowns += 1;
@@ -352,6 +404,37 @@
       input?.focus();
     }
     followModifiers(event);
+    if (menuClosedBy !== null && event.key === menuClosedBy) {
+      if (event.repeat) {
+        event.preventDefault();
+        return;
+      }
+      menuClosedBy = null;
+    }
+    const menuWasOpen = menu !== null;
+    if (menu) {
+      const action = menuKey(event, menu.active, menu.items.length);
+      if (action.kind === 'ignore') {
+        return;
+      }
+      if (action.kind !== 'move' && (event.key === 'Enter' || event.key === 'Escape')) {
+        menuClosedBy = event.key;
+      }
+      if (action.kind === 'pass') {
+        // Closed first, so typing goes on in the input and a quick feature's keys still work.
+        menu = null;
+      } else {
+        event.preventDefault();
+        if (action.kind === 'move') {
+          menu.active = action.active;
+        } else if (action.kind === 'close') {
+          menu = null;
+        } else if (!event.repeat) {
+          choose(menu.items[action.index]);
+        }
+        return;
+      }
+    }
     const chatFit = chatSettings ? enterFit(event, chatSettings.modifier, modifierSides) : 'no';
     const translateFit = translateSettings ? enterFit(event, translateSettings.modifier, modifierSides) : 'no';
     if (chatFit === 'yes') {
@@ -385,6 +468,10 @@
       return;
     }
     event.preventDefault();
+    // Enter with modifier keys that are no quick feature's: the menu's row was meant, not the selected one.
+    if (intent === 'run' && menuWasOpen) {
+      return;
+    }
     if (intent === 'run' && shownTranslation?.result) {
       // A translation is shown for the text typed: Enter copies it.
       invoke('copy_text', { text: shownTranslation.result.translation, showing });
@@ -411,6 +498,7 @@
 
   function onKeyup(event: KeyboardEvent) {
     followModifiers(event);
+    if (event.key === menuClosedBy) menuClosedBy = null;
   }
 
   function onBackdropMousedown(event: MouseEvent) {
@@ -452,6 +540,7 @@
       // Clear on hide so the previous input does not flash when the window next appears.
       listen('launcher-hidden', () => {
         trace(`hidden after ${keydowns} keydowns`);
+        menu = null;
         keydowns = 0;
         showing = 0;
         query = '';
@@ -488,7 +577,10 @@
 <svelte:window
   onkeydown={onKeydown}
   onkeyup={onKeyup}
-  onblur={releaseModifiers}
+  onblur={() => {
+    releaseModifiers();
+    menu = null;
+  }}
 />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -633,6 +725,7 @@
               : ''}"
             onmousemove={() => (selected = index)}
             onclick={() => run(row)}
+            oncontextmenu={(event) => openMenu(event, row, index)}
           >
             <div class="flex size-8 shrink-0 items-center justify-center">
               {#if picture}
@@ -691,4 +784,49 @@
       </ul>
     {/if}
   </div>
+  {#if menu && menuPlace}
+    <!-- A click outside the menu only closes it: it must not run the row under it or hide the window. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="fixed inset-0 z-10"
+      onmousedown={(event) => {
+        event.stopPropagation();
+        menu = null;
+      }}
+      oncontextmenu={(event) => event.preventDefault()}
+    ></div>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      role="menu"
+      tabindex="-1"
+      data-annotate="row-menu"
+      class="fixed z-20 min-w-44 rounded-lg border border-zinc-600/60 bg-zinc-800 py-1 text-sm text-zinc-100 shadow-xl"
+      style:left="{menuPlace.left}px"
+      style:top="{menuPlace.top}px"
+      style:visibility={menuWidth > 0 ? 'visible' : 'hidden'}
+      bind:clientWidth={menuWidth}
+      bind:clientHeight={menuHeight}
+      onmousedown={(event) => event.stopPropagation()}
+      oncontextmenu={(event) => event.preventDefault()}
+    >
+      {#each menu.items as item, index (item.label)}
+        <button
+          type="button"
+          role="menuitem"
+          data-annotate="row-menu-{index}"
+          class="mx-1 flex w-[calc(100%-0.5rem)] items-center justify-between gap-6 rounded px-3 py-1 text-left {index ===
+          menu.active
+            ? 'bg-amber-500/25'
+            : ''}"
+          onmousemove={() => menu && (menu.active = index)}
+          onclick={() => choose(item)}
+        >
+          <span>{item.label}</span>
+          {#if item.key}
+            <span class="text-xs text-zinc-500">{item.key}</span>
+          {/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
 </div>

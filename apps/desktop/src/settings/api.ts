@@ -64,6 +64,8 @@ export interface SettingsRequest {
   pane: string | null;
   /** Start a new command from this text (which may be empty), or `null` for none. */
   new_command: string | null;
+  /** Open the command file with this id, or `null` for none. */
+  edit_command: string | null;
 }
 
 export interface TranslatorChoice {

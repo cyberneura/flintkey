@@ -166,6 +166,19 @@
     void tick().then(() => titleInput?.focus());
   }
 
+  /**
+   * Opens a command chosen in the launcher. A filter that hides it is cleared, so the list shows what is open.
+   * Unsaved edits are asked about first, as with a click in the list; the command already open is left as it is.
+   */
+  export function editCommand(id: string) {
+    if (!creating && selectedId === id) return;
+    if (!shown.some((command) => command.id === id)) {
+      filter = '';
+      choice = { kind: 'all' };
+    }
+    select(id);
+  }
+
   function startNew() {
     confirmDelete = false;
     selectedId = null;

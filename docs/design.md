@@ -175,6 +175,15 @@ A white background is never shown, not even for a moment.
 
 - Keys during IME composition (including the Enter that commits) are not treated as launcher controls.
 - A candidate row can also be run by clicking it.
+- Right-clicking a row that comes from a command file opens a menu: Run, and Edit Command…, which opens the settings
+  window at that command (unsaved edits there are asked about first). The arrow keys (and Tab, Ctrl+N / Ctrl+P) move
+  in the menu, Enter chooses the highlighted item (Run when none is), Esc closes only the menu, and a click outside it
+  only closes it. The items act on the row the menu was opened on, even if the list changes meanwhile. Enter with
+  modifier keys closes the menu and does a quick feature's work if they are its keys, and nothing otherwise. Any other
+  key (except a modifier key on its own) closes the menu and does what it does in the launcher. An Enter or Esc that
+  closed the menu does nothing more while it is held down (its repeats do not reach the launcher). Built-in commands,
+  apps, the calculator's answer and `send_to` destinations have no file, and a file whose name the settings window
+  refuses (one with `:`) cannot be opened there, so these have no menu.
 - When nothing matches what is typed, the list offers where the text can be sent (see [Send to](#send-to)).
 - Enter runs only after the search results for the typed text are reflected in the list.
 - When the input is a command's keyword (alone or followed by values), the parameters still to type are shown
@@ -1113,7 +1122,8 @@ Plugins will be external processes (any language, a crash does not stop the main
 ## Settings window
 
 Opened from the tray menu (Settings…, or About Flintkey for the About pane), with ⌘, (Ctrl+, elsewhere) in the
-launcher, or with one of the launcher's [built-in commands](#built-in-commands-for-flintkey-itself). The panes are,
+launcher, with one of the launcher's [built-in commands](#built-in-commands-for-flintkey-itself), or at a command
+with Edit Command… in a row's right-click menu. The panes are,
 in order: General, Commands, one per quick feature (Quick translation, Quick chat), Send to, About. Everything it changes is
 written
 to the YAML files through `Store`, so hand-written comments and formatting survive (see "Saving"). A file can also be
