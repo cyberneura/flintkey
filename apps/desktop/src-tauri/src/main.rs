@@ -1106,13 +1106,15 @@ pub struct SettingsRequest {
     pane: Option<&'static str>,
     /// Start a new command with this title (which may be empty).
     new_command: Option<String>,
+    /// Open the command file with this id.
+    edit_command: Option<String>,
 }
 
 impl SettingsRequest {
     fn pane(pane: builtin::Pane) -> Self {
         Self {
             pane: Some(pane.name()),
-            new_command: None,
+            ..Self::default()
         }
     }
 
@@ -1120,6 +1122,15 @@ impl SettingsRequest {
         Self {
             pane: Some(builtin::Pane::Commands.name()),
             new_command: Some(title),
+            edit_command: None,
+        }
+    }
+
+    fn edit_command(id: String) -> Self {
+        Self {
+            pane: Some(builtin::Pane::Commands.name()),
+            new_command: None,
+            edit_command: Some(id),
         }
     }
 }
@@ -1306,6 +1317,7 @@ fn main() -> ExitCode {
             settings_ui::launch_at_login_set,
             settings_ui::open_keyboard_settings,
             settings_ui::open_settings,
+            settings_ui::edit_command,
             settings_ui::settings_request,
             settings_ui::pick_folder,
             settings_ui::send_to_warnings,

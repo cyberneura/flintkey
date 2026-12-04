@@ -658,8 +658,14 @@ pub fn open_settings(app: AppHandle) {
     crate::show_settings(&app, crate::SettingsRequest::default());
 }
 
-/// Where the settings window was asked to open (a pane, a new command), handed over once: asked again, there is
-/// nothing. The page asks when it loads and each time the window is shown.
+/// Opens the settings window at the command file `id`. Used by the launcher's context menu on a row.
+#[tauri::command]
+pub fn edit_command(app: AppHandle, id: String) {
+    crate::show_settings(&app, crate::SettingsRequest::edit_command(id));
+}
+
+/// Where the settings window was asked to open (a pane, a new command, a command to edit), handed over once: asked
+/// again, there is nothing. The page asks when it loads and each time the window is shown.
 #[tauri::command]
 pub fn settings_request(state: State<'_, AppState>) -> crate::SettingsRequest {
     state.settings_request.lock().unwrap().take().unwrap_or_default()

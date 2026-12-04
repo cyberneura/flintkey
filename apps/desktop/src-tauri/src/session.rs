@@ -40,6 +40,8 @@ pub struct Row {
     pub params: Vec<RowParam>,
     /// Whether the command has `help` or `help_run`.
     pub help: bool,
+    /// Whether the settings window can open it: it comes from a command file whose name `Store` accepts.
+    pub editable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -455,7 +457,14 @@ impl Session {
             .rank(&self.entries, &self.usage, query)
             .into_iter()
             .filter(|&index| !empty || index < commands)
-            .map(|index| row(&self.entries[index], &self.entry_icons[index], index < commands))
+            .map(|index| {
+                let stored = &self.entries[index];
+                let from_file = index < commands;
+                let mut found = row(stored, &self.entry_icons[index], from_file);
+                // A file named by hand with a character `Store` refuses (`:`) is read but cannot be opened there.
+                found.editable = from_file && self.store.command_path(&stored.id).is_ok();
+                found
+            })
             .collect();
         if let Some(answer) = calc::evaluate(query).filter(|_| self.answers_calculations()) {
             // A keyword typed exactly keeps the first row, so Enter still runs that command.
@@ -647,6 +656,7 @@ fn calc_row(answer: &calc::Answer) -> Row {
         icons: Vec::new(),
         params: Vec::new(),
         help: false,
+        editable: false,
     }
 }
 
@@ -669,6 +679,7 @@ fn send_row(id: String, destination: &SendTo) -> Row {
         icons,
         params: Vec::new(),
         help: false,
+        editable: false,
     }
 }
 
@@ -703,6 +714,7 @@ fn row(stored: &StoredCommand, icons: &[IconRef], from_file: bool) -> Row {
             })
             .collect(),
         help: command.help.is_some() || command.help_run.is_some(),
+        editable: false,
     }
 }
 
@@ -783,6 +795,7 @@ mod tests {
                 }],
                 params: vec![],
                 help: false,
+                editable: true,
             }
         );
         assert_eq!(
@@ -823,6 +836,7 @@ mod tests {
         assert_eq!(calculated[0].id, calc::ID);
         assert_eq!(calculated[0].title, "3");
         assert_eq!(calculated[0].kind, "calc");
+        assert!(!calculated[0].editable);
         assert_eq!(calculated[0].detail, "1 + 2 · Enter to copy");
         assert!(calculated[1..].iter().all(|row| row.id != calc::ID));
         assert_eq!(ids(&typed), vec!["site"]);
@@ -891,6 +905,7 @@ mod tests {
                 icons: vec![IconRef::App { path: calculator }],
                 params: vec![],
                 help: false,
+                editable: false,
             }]
         );
     }
@@ -1157,6 +1172,8 @@ mod tests {
             (with_the_id[0].title.as_str(), with_the_id[0].kind),
             ("My settings page", "url")
         );
+        // The settings window cannot open a file whose name has `:`.
+        assert!(!with_the_id[0].editable);
         assert_eq!(session.own_request("flintkey:settings", "config"), None);
         assert!(session.plan("flintkey:settings", "config", None, None).is_ok());
     }
@@ -1183,6 +1200,8 @@ mod tests {
         // Assert
         assert!(empty.is_empty(), "{empty:?}");
         assert_eq!(lock[0].id, "system:lock");
+        // A built-in command has no file to open in the settings window.
+        assert!(!lock[0].editable);
         assert_eq!(settings[0].id, "system:settings");
         assert_eq!(short[0].id, "system:settings");
         // On a Mac, the System Settings app itself is listed once, as the built-in command.

@@ -32,8 +32,9 @@
   let commandsPane: CommandsPane | undefined = $state();
 
   /**
-   * Goes where the app was asked to open the window: a pane (About from the tray, a command of the launcher), or a
-   * new command. The app keeps the request until it is taken here, so one made before this page loaded is not lost.
+   * Goes where the app was asked to open the window: a pane (About from the tray, a command of the launcher), a new
+   * command, or a command to edit (the launcher's context menu). The app keeps the request until it is taken here,
+   * so one made before this page loaded is not lost.
    */
   async function follow() {
     const request = await api.settingsRequest().catch(() => null);
@@ -41,6 +42,7 @@
     const named = panes.find((item) => item.value === request.pane);
     if (named) pane = named.value;
     if (request.new_command !== null) commandsPane?.newCommand(request.new_command);
+    if (request.edit_command !== null) commandsPane?.editCommand(request.edit_command);
   }
 
   onMount(() => {

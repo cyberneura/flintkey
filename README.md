@@ -5,7 +5,7 @@ A keyboard launcher. Its settings live in files, so they can be shared across ma
 Supported OSes are macOS (primary) and Windows. The design is in [docs/design.md](docs/design.md).
 
 It stays in the menu bar (the system tray on Windows) and opens an input window with a hotkey (`alt+space` by default).
-Settings can be edited in the settings window (tray menu → Settings…, or ⌘, in the launcher) or directly as YAML files.
+Settings can be edited in the settings window (tray menu → Settings…, ⌘, in the launcher, or right-click a command in the launcher → Edit Command…) or directly as YAML files.
 Changes to the files (an editor, `git pull`) take effect immediately.
 On macOS, installed apps can be searched and opened too, with their icons, without writing a command for each.
 System Settings (and panes such as Bluetooth, Network, VPN, Keyboard and Privacy & Security), the screen saver, locking the screen, restarting, logging out and Launchpad are built in as well.
