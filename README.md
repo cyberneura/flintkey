@@ -2,6 +2,8 @@
 
 A keyboard launcher. Its settings live in files, so they can be shared across machines with Git. The same settings are planned to be editable from a UI as well.
 
+Website: https://www.cyberneura.com/app/flintkey
+
 Supported OSes are macOS (primary) and Windows. The design is in [docs/design.md](docs/design.md).
 
 It stays in the menu bar (the system tray on Windows) and opens an input window with a hotkey (`alt+space` by default).
