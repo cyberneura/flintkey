@@ -1,6 +1,6 @@
 {
   "name": "flintkey-desktop",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",
+    "bootstrap-icons": "1.13.2",
     "dompurify": "3.4.16",
     "marked": "18.0.14"
   },

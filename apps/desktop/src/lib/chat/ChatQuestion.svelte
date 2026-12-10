@@ -1,6 +1,7 @@
 <script lang="ts">
   import { collectAnswers, emptyDraft, setText, toggleOption } from '$ai-chat/questions.ts';
   import type { QuestionItem } from '$ai-chat/types.ts';
+  import { tooltip } from '../tooltip';
 
   let {
     item,
@@ -38,13 +39,15 @@
               <button
                 type="button"
                 data-annotate="button-chat-question-option"
-                title={option.description}
+                use:tooltip={option.description}
                 class="rounded border px-2 py-0.5 {drafts[index].selected.includes(option.label)
                   ? 'border-amber-500 bg-amber-500/30 text-zinc-100'
                   : 'border-zinc-600 bg-zinc-800 hover:bg-zinc-700'}"
                 onclick={() => toggleOption(question, drafts[index], option.label)}
               >
                 {option.label}
+                <!-- The tooltip is only for the pointer; this reads the description out with the label. -->
+                {#if option.description}<span class="sr-only">: {option.description}</span>{/if}
               </button>
             {/each}
           </div>
@@ -66,19 +69,23 @@
       <button
         type="button"
         data-annotate="button-chat-answer"
-        class="rounded bg-amber-600 px-3 py-0.5 text-zinc-950 hover:bg-amber-500 disabled:opacity-50"
+        class="rounded bg-amber-600 px-3 py-1 leading-none text-zinc-950 hover:bg-amber-500 disabled:opacity-50"
+        aria-label="Answer"
+        use:tooltip={'Answer'}
         disabled={!answers}
         onclick={() => answers && onAnswer(answers)}
       >
-        Answer
+        <i class="bi bi-check-lg" aria-hidden="true"></i>
       </button>
       <button
         type="button"
         data-annotate="button-chat-decline"
-        class="rounded border border-zinc-600 bg-zinc-800 px-3 py-0.5 hover:bg-zinc-700"
+        class="rounded border border-zinc-600 bg-zinc-800 px-3 py-1 leading-none hover:bg-zinc-700"
+        aria-label="Decline"
+        use:tooltip={'Decline to answer'}
         onclick={() => onAnswer(null)}
       >
-        Decline
+        <i class="bi bi-x-lg" aria-hidden="true"></i>
       </button>
     </div>
   {/if}

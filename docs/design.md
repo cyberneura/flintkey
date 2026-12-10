@@ -924,11 +924,24 @@ model on the Mac, fm (`fm respond`, Apple Foundation Models)
   until the window takes it (`chat_session`), and sent once the CLI accepts messages.
 - The window shows the conversation (Markdown, tool calls, permission requests, `AskUserQuestion` questions), the
   CLI, the model and the folder. ⌘Enter (Ctrl+Enter elsewhere) sends; Stop interrupts the answer; New chat starts
-  again with the same settings. Closing the window (Close, ⌘W / Ctrl+W) stops the agent; the window is hidden, not
+  again with the same settings. The buttons show icons (Bootstrap Icons, an icon font) and name themselves in a
+  tooltip that appears as soon as the pointer is over them; Allow and Deny on a permission request also keep their
+  word next to the icon. Closing the window (Close, ⌘W / Ctrl+W) stops the agent; the window is hidden, not
   destroyed. Links open in the browser (web links only). Quitting the app stops the agent too (SIGTERM, then a kill
   after 2 seconds). On macOS and Linux the agent leads a process group of its own, and the signals go to the whole
   group, so the tools and MCP servers it started end with it; once the agent has ended, whatever is left in the group
   is killed. On Windows only the agent itself is stopped.
+- Claude Code and Codex start with a guide to Flintkey (`apps/desktop/src-tauri/src/chat_guide.rs`): that they run
+  inside Flintkey, this machine's configuration folder and the app binary that answers `check`, how to work out a
+  new launcher item with the user (asking for what is missing, and pointing out what would go wrong when it runs:
+  a `script` that needs a terminal, one that never ends, a missing `cwd`, `raw` values, secrets written as text),
+  and the Flintkey skill (`skills/flintkey/SKILL.md`, built into the binary, without its front matter). Claude Code
+  gets it with `--append-system-prompt`, isolated Codex as `developerInstructions` in `thread/start` and
+  `thread/resume` (written by the app; what the page sends there is dropped). The guide tells each what it can do:
+  Claude Code reads the folder and writes after Allow; isolated Codex can neither read nor change files, so it gives
+  the whole file for the user to save. Codex with `inherit: true` gets no guide: `developerInstructions` would
+  replace the `developer_instructions` of the user's Codex config. fm gets no guide either: the skill alone is larger
+  than its context.
 - The CLI is started through the user's login shell (`$SHELL -lc`, falling back to zsh / sh for shells that do not
   run sh scripts), so it is found on the PATH a terminal has; an app started from the Dock lacks it. Whatever the
   shell's startup files print is kept out of the JSON stream. On Windows the CLI is started directly and must be an
@@ -938,7 +951,11 @@ model on the Mac, fm (`fm respond`, Apple Foundation Models)
     it; sandboxed commands are not approved automatically), in its `default` permission mode even when the user's own
     default is `auto` (`--permission-mode default`, `--permission-prompt-tool stdio`). In that mode it reads files and
     runs some read-only commands without asking; editing files and other commands ask in the window first. Its shell
-    commands run inside the OS sandbox.
+    commands run inside the OS sandbox. Flintkey's configuration folder is added to its folders (`--add-dir`), so it
+    reads the configuration without asking; writing there still asks. `FLINTKEY_CONFIG_DIR` is set to that folder
+    (as an absolute path) after the login shell's startup files, so `check` reads the folder the guide names.
+    The folder is also in the sandbox's write scope then: with `inherit: true`, a Bash command the user's own
+    permission rules allow can change the configuration without asking, as it can change the chat folder.
   - Codex runs in its `read-only` sandbox with approval `never`: with `on-request`, a command approved in the window
     would run outside the sandbox.
   - With `inherit: false` (the default), neither loads the user's own CLI settings, since some of what they hold runs

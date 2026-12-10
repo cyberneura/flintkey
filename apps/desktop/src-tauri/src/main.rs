@@ -5,6 +5,7 @@
 
 mod about;
 mod agent;
+mod chat_guide;
 mod cli;
 mod clipboard;
 mod diag;

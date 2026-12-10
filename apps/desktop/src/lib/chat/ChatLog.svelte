@@ -4,6 +4,7 @@
   import { shouldFollowBottom, type ScrollMetrics } from '$ai-chat/scroll.ts';
   import type { Chat } from './chat.svelte';
   import ChatQuestion from './ChatQuestion.svelte';
+  import { buttonTitles } from '../tooltip';
 
   let {
     chat,
@@ -63,6 +64,7 @@
   data-annotate="chat-log"
   onscroll={scrolled}
   onclick={clicked}
+  use:buttonTitles
 >
   {#each chat.items as item, index (index)}
     {#if item.kind === 'user'}
@@ -99,15 +101,21 @@
             <button
               type="button"
               data-annotate="button-chat-permission-allow"
-              class="rounded bg-amber-600 px-3 py-0.5 text-zinc-950 hover:bg-amber-500"
-              onclick={() => chat.respondPermission(item, 'allow')}>Allow</button
+              class="flex items-center gap-1 rounded bg-amber-600 px-3 py-0.5 text-zinc-950 hover:bg-amber-500"
+              onclick={() => chat.respondPermission(item, 'allow')}
             >
+              <i class="bi bi-check-lg" aria-hidden="true"></i>
+              Allow
+            </button>
             <button
               type="button"
               data-annotate="button-chat-permission-deny"
-              class="rounded border border-zinc-600 bg-zinc-800 px-3 py-0.5 hover:bg-zinc-700"
-              onclick={() => chat.respondPermission(item, 'deny')}>Deny</button
+              class="flex items-center gap-1 rounded border border-zinc-600 bg-zinc-800 px-3 py-0.5 hover:bg-zinc-700"
+              onclick={() => chat.respondPermission(item, 'deny')}
             >
+              <i class="bi bi-x-lg" aria-hidden="true"></i>
+              Deny
+            </button>
           </div>
         {/if}
       </article>
@@ -239,12 +247,14 @@
     background: rgb(255 255 255 / 0.08);
   }
 
-  /* The button is empty (so its label does not mix into selected text); the label is drawn here. */
+  /* The button is empty (so its label does not mix into selected text); the icon is drawn here, from Bootstrap Icons
+     (`bi-clipboard`, then `bi-check-lg`). */
   .chat-markdown :global(.copy-code::before) {
-    content: 'Copy';
+    font-family: 'bootstrap-icons';
+    content: '\f290';
   }
 
   .chat-markdown :global(.copy-code.copied::before) {
-    content: 'Copied';
+    content: '\f633';
   }
 </style>

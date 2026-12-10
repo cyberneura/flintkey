@@ -6,6 +6,7 @@
   import { Chat, PROVIDER_LABELS, type ChatSession, type Started } from '../lib/chat/chat.svelte';
   import ChatLog from '../lib/chat/ChatLog.svelte';
   import { isImeKey } from '../lib/keys';
+  import { tooltip } from '../lib/tooltip';
 
   const chat = new Chat({
     reset: () => invoke('agent_reset'),
@@ -82,7 +83,7 @@
   });
 
   const buttonClass =
-    'rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-200 hover:bg-zinc-700 disabled:opacity-50';
+    'rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm leading-none text-zinc-200 hover:bg-zinc-700 disabled:opacity-50';
 </script>
 
 <svelte:window onkeydown={onKeydown} />
@@ -100,7 +101,7 @@
         {#if chat.inherit}
           <span
             class="rounded bg-amber-500/20 px-1.5 text-xs text-amber-300"
-            title="quick_chat.inherit is on: the CLI loads your own settings, skills, MCP servers and hooks"
+            use:tooltip={'quick_chat.inherit is on: the CLI loads your own settings, skills, MCP servers and hooks'}
             >your CLI settings</span
           >
         {/if}
@@ -114,18 +115,23 @@
       type="button"
       data-annotate="button-chat-new"
       class={buttonClass}
+      aria-label="New chat"
+      use:tooltip={'New chat'}
       disabled={chat.starting || chat.cwd === ''}
       onclick={() => chat.restart()}
     >
-      New chat
+      <i class="bi bi-pencil-square" aria-hidden="true"></i>
     </button>
     <button
       type="button"
       data-annotate="button-chat-close"
       class={buttonClass}
-      title={mac ? '⌘W' : 'Ctrl+W'}
-      onclick={() => getCurrentWindow().close()}>Close</button
+      aria-label="Close"
+      use:tooltip={`Close (${mac ? '⌘W' : 'Ctrl+W'})`}
+      onclick={() => getCurrentWindow().close()}
     >
+      <i class="bi bi-x-lg" aria-hidden="true"></i>
+    </button>
   </header>
 
   <ChatLog bind:this={log} {chat} {assistant} onOpenLink={(url) => invoke('open_link', { url })} />
@@ -155,18 +161,22 @@
         type="button"
         data-annotate="button-chat-stop"
         class={buttonClass}
+        aria-label="Stop"
+        use:tooltip={'Stop the answer'}
         disabled={!chat.busy}
         onclick={() => chat.interrupt()}
       >
-        Stop
+        <i class="bi bi-stop-fill" aria-hidden="true"></i>
       </button>
       <button
         type="submit"
         data-annotate="button-chat-send"
-        class="rounded-md bg-amber-600 px-3 py-1 text-zinc-950 hover:bg-amber-500 disabled:opacity-50"
+        class="rounded-md bg-amber-600 px-3 py-1 text-sm leading-none text-zinc-950 hover:bg-amber-500 disabled:opacity-50"
+        aria-label="Send"
+        use:tooltip={`Send (${sendKey})`}
         disabled={!chat.ready || chat.busy}
       >
-        Send
+        <i class="bi bi-send-fill" aria-hidden="true"></i>
       </button>
     </div>
   </form>
