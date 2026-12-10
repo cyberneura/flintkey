@@ -84,8 +84,10 @@ struct Process {
 enum Policy {
     Claude,
     /// `model`: the model from the settings, put into `thread/start` and `thread/resume` (empty leaves Codex's own).
+    /// `instructions`: put there as `developerInstructions` (empty sends none).
     Codex {
         model: String,
+        instructions: String,
     },
     /// fm: the page writes nothing to it.
     Fm,
@@ -436,7 +438,7 @@ fn checked_line(policy: &Policy, line: &str) -> Result<String, String> {
     };
     match policy {
         Policy::Fm => return refused("fm takes its message when it starts, and nothing after"),
-        Policy::Codex { model } => {
+        Policy::Codex { model, instructions } => {
             if let Some(method) = message.get("method") {
                 let Some(method) = method.as_str().filter(|method| CODEX_METHODS.contains(method)) else {
                     return refused("a Codex method the chat does not use");
@@ -456,6 +458,10 @@ fn checked_line(policy: &Policy, line: &str) -> Result<String, String> {
                         params.remove("model");
                         if !model.is_empty() {
                             params.insert("model".into(), model.clone().into());
+                        }
+                        params.remove("developerInstructions");
+                        if !instructions.is_empty() {
+                            params.insert("developerInstructions".into(), instructions.clone().into());
                         }
                     }
                 }
@@ -568,7 +574,11 @@ fn for_each_line(reader: impl Read, mut on_line: impl FnMut(String)) {
 ///
 /// Unless `inherit` is on, the user's settings (`--setting-sources ""`) and MCP servers (`--strict-mcp-config`) are not
 /// loaded: some of what they hold runs outside the sandbox (MCP tools, hooks, commands excluded from the sandbox).
-fn claude_arguments(model: &str, inherit: bool) -> Vec<String> {
+///
+/// `config_dir` (Flintkey's configuration folder) is added to the folders Claude Code works in, and `instructions`
+/// (see [`crate::chat_guide`]) to its system prompt, so it can answer about the user's setup and add commands. Writing
+/// there still asks in the window.
+fn claude_arguments(model: &str, inherit: bool, config_dir: &Path, instructions: &str) -> Vec<String> {
     let settings = claude_settings();
     let mut arguments: Vec<String> = [
         "claude",
@@ -591,6 +601,12 @@ fn claude_arguments(model: &str, inherit: bool) -> Vec<String> {
     .into_iter()
     .map(String::from)
     .collect();
+    arguments.extend([
+        "--add-dir".to_string(),
+        config_dir.to_string_lossy().into_owned(),
+        "--append-system-prompt".to_string(),
+        instructions.to_string(),
+    ]);
     // Empty leaves the model to Claude Code's default.
     if !model.is_empty() {
         arguments.extend(["--model".to_string(), model.to_string()]);
@@ -1152,11 +1168,41 @@ pub async fn agent_start(app: AppHandle, id: u32, generation: u64) -> Result<Sta
         });
     }
     let cwd = working_directory(chat.directory.as_deref(), &state.home, &state.state_dir)?;
+    // Absolute: a relative `FLINTKEY_CONFIG_DIR` is the app's, and the agent runs in another folder.
+    let config_dir = state.session.lock().unwrap().config_dir().to_path_buf();
+    let config_dir = std::path::absolute(&config_dir).unwrap_or(config_dir);
+    // Only named in the guide, so a binary that cannot be found does not keep the chat from starting.
+    let binary = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("flintkey-desktop"));
+    // So that `check` reads the folder the guide names, whatever the shell's startup files set.
+    let config_var = (
+        flintkey_core::paths::CONFIG_DIR_ENV.to_string(),
+        config_dir.to_string_lossy().into_owned(),
+    );
+    let machine = crate::chat_guide::Machine {
+        config_dir: &config_dir,
+        binary: &binary,
+        version: env!("CARGO_PKG_VERSION"),
+    };
     let (arguments, vars, policy) = match chat.provider {
         Provider::Fm => unreachable!("answered above"),
-        Provider::Claude => (claude_arguments(&model, chat.inherit), Vec::new(), Policy::Claude),
+        Provider::Claude => {
+            let instructions = crate::chat_guide::instructions(&machine, crate::chat_guide::Access::ReadWrite);
+            (
+                claude_arguments(&model, chat.inherit, &config_dir, &instructions),
+                vec![config_var],
+                Policy::Claude,
+            )
+        }
         Provider::Codex => {
-            let policy = Policy::Codex { model: model.clone() };
+            let policy = Policy::Codex {
+                model: model.clone(),
+                // With the user's settings, `developerInstructions` would replace those of their config.
+                instructions: if chat.inherit {
+                    String::new()
+                } else {
+                    crate::chat_guide::instructions(&machine, crate::chat_guide::Access::None)
+                },
+            };
             if chat.inherit {
                 (codex_arguments(true, &[]), Vec::new(), policy)
             } else {
@@ -1224,8 +1270,8 @@ mod tests {
     #[test]
     fn claude_runs_sandboxed_and_asks_for_permissions() {
         // Arrange / Act
-        let arguments = claude_arguments("claude-sonnet-5-5", false);
-        let default_model = claude_arguments("", false);
+        let arguments = claude_arguments("claude-sonnet-5-5", false, Path::new("/config"), "guide");
+        let default_model = claude_arguments("", false, Path::new("/config"), "guide");
 
         // Assert
         let settings = arguments
@@ -1260,14 +1306,32 @@ mod tests {
     fn claude_reads_the_users_settings_and_mcp_servers_only_when_asked_to() {
         let has = |arguments: &[String], flag: &str| arguments.iter().any(|argument| argument == flag);
 
-        let isolated = claude_arguments("", false);
-        let inherited = claude_arguments("", true);
+        let isolated = claude_arguments("", false, Path::new("/config"), "guide");
+        let inherited = claude_arguments("", true, Path::new("/config"), "guide");
 
         assert!(isolated.windows(2).any(|pair| pair == ["--setting-sources", ""]));
         assert!(has(&isolated, "--strict-mcp-config"));
         assert!(!has(&inherited, "--setting-sources") && !has(&inherited, "--strict-mcp-config"));
         // The sandbox is on either way.
         assert!(has(&isolated, "--settings") && has(&inherited, "--settings"));
+    }
+
+    #[test]
+    fn claude_gets_the_flintkey_guide_and_the_configuration_folder() {
+        // Arrange / Act
+        let arguments = claude_arguments("", false, Path::new("/home/me/.config/flintkey"), "the guide");
+
+        // Assert
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair == ["--append-system-prompt", "the guide"])
+        );
+        assert!(
+            arguments
+                .windows(2)
+                .any(|pair| pair == ["--add-dir", "/home/me/.config/flintkey"])
+        );
     }
 
     #[test]
@@ -1449,6 +1513,7 @@ mod tests {
     fn codex() -> Policy {
         Policy::Codex {
             model: "gpt-6.2-sol".into(),
+            instructions: "guide".into(),
         }
     }
 
@@ -1477,19 +1542,29 @@ mod tests {
         assert_eq!(
             start["params"],
             serde_json::json!({
-                "sandbox": "read-only", "approvalPolicy": "never", "model": "gpt-6.2-sol", "developerInstructions": "x"
+                "sandbox": "read-only", "approvalPolicy": "never", "model": "gpt-6.2-sol",
+                "developerInstructions": "guide"
             })
         );
         assert_eq!(
             resume["params"],
-            serde_json::json!({ "threadId": "t", "sandbox": "read-only", "approvalPolicy": "never", "model": "gpt-6.2-sol" })
+            serde_json::json!({
+                "threadId": "t", "sandbox": "read-only", "approvalPolicy": "never", "model": "gpt-6.2-sol",
+                "developerInstructions": "guide"
+            })
         );
         let no_model = checked(
-            &Policy::Codex { model: String::new() },
-            serde_json::json!({ "id": 1, "method": "thread/start", "params": { "model": "x" } }),
+            &Policy::Codex {
+                model: String::new(),
+                instructions: String::new(),
+            },
+            serde_json::json!({
+                "id": 1, "method": "thread/start", "params": { "model": "x", "developerInstructions": "x" }
+            }),
         )
         .unwrap();
         assert!(no_model["params"].get("model").is_none());
+        assert!(no_model["params"].get("developerInstructions").is_none());
     }
 
     #[test]

@@ -44,6 +44,8 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
     `$ai-chat/<name>.ts`. After cloning run `git submodule update --init`; without it the page does not build.
     To change the engine, change it in its repository and push, then move the submodule here. The isolation of
     the agent (sandbox, permission mode, `inherit`) is described in "Quick chat" in `docs/design.md`; do not loosen it.
+    What Claude Code and Codex are told before the first message (the Flintkey guide, with `skills/flintkey/SKILL.md`
+    built in) is `src-tauri/src/chat_guide.rs`.
 - `skills/flintkey/SKILL.md`: The skill for AI coding agents that edit the configuration files. Distributed with
   `npx skills add cyberneura/flintkey`.
 
@@ -91,7 +93,8 @@ dependencies, regenerate `THIRD-PARTY-NOTICES.txt` with `scripts/generate-third-
   transparent or dark background (so it does not turn white if it appears before the page is drawn).
 - Do not put personal names, company names or other data from a real setup into tests and documents; use neutral
   examples (the project is open source).
-- `skills/flintkey/SKILL.md` repeats facts of the implementation, and agents act on what it says. When adding or
+- `skills/flintkey/SKILL.md` repeats facts of the implementation, and agents act on what it says (it is also built
+  into the app as part of quick chat's guide). When adding or
   changing a feature, update the skill in the same pull request: the keys and validation of command files,
   `settings.yaml` and `icons.yaml`; how values typed after a keyword are put into the action (`params.rs`); which
   files are read and watched; the format of new files (`document.rs`); the hotkey rules; the output, exit status and
