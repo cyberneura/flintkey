@@ -15,6 +15,7 @@ pub mod favicon;
 pub mod hotkey;
 pub mod icon;
 pub mod launch;
+pub mod login_item;
 pub mod modifier;
 pub mod params;
 pub mod paths;

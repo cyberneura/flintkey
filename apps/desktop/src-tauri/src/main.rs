@@ -13,6 +13,7 @@ mod forms;
 mod help;
 mod hotkeys;
 mod icons;
+mod login;
 #[cfg(target_os = "macos")]
 mod panel;
 mod placement;
@@ -1257,11 +1258,15 @@ fn main() -> ExitCode {
         state_dir,
     };
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // Launching a second instance shows the window of the running one.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_launcher(app, Focus::Take)
-        }))
+        }));
+    // macOS writes its login item itself (`login.rs`).
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_autostart::Builder::new().build());
+    builder
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -1276,7 +1281,6 @@ fn main() -> ExitCode {
                 })
                 .build(),
         )
-        .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .manage(agent::Agents::default())
@@ -1338,6 +1342,7 @@ fn main() -> ExitCode {
                 // SAFETY: setup runs on the main thread, and the window was just created and is alive.
                 let converted = unsafe { panel::convert(window.ns_window()?) };
                 app.state::<AppState>().panel.store(converted, Ordering::Relaxed);
+                login::upgrade(app.handle());
             }
             build_tray(app.handle())?;
             app.state::<AppState>().session.lock().unwrap().reload_settings();
