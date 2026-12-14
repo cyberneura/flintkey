@@ -1,5 +1,6 @@
 //! Built-in commands for the operating system itself (System Settings and its common panes, the screen saver,
-//! locking the screen, restarting, logging out, Launchpad), so they work without a command file. Only macOS has them.
+//! locking the screen, restarting, logging out, Launchpad), so they work without a command file. Windows has Settings
+//! and its pages; Linux has none.
 //!
 //! Like apps, they are listed only once something is typed.
 
@@ -90,9 +91,70 @@ const SETTINGS_PANES: &[(&str, &[&str], &str)] = &[
     ),
 ];
 
-/// Whether `url` opens a pane of System Settings (so it can show System Settings' icon).
-pub fn opens_settings_pane(url: &str) -> bool {
-    url.starts_with(SETTINGS_PANE_SCHEME)
+/// The Settings app of Windows, as an item of the Apps folder (see [`crate::apps::APPS_FOLDER`]).
+pub const WINDOWS_SETTINGS: &str =
+    r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+const WINDOWS_SETTINGS_SCHEME: &str = "ms-settings:";
+
+/// Title, keywords and the page's name after `ms-settings:`. Windows opens the home page of Settings for a name it
+/// does not know (or a device without the hardware), so a wrong one fails without an error.
+///
+/// A keyword ranks above every app, so a page has one only where it does not push a common app away from the first
+/// letters typed for it (`no` for Notepad, `po` for PowerPoint, `cl` for Claude). The title matches the rest.
+const WINDOWS_SETTINGS_PAGES: &[(&str, &[&str], &str)] = &[
+    ("Display Settings", &["display", "displays"], "display"),
+    ("Night Light Settings", &["night light"], "nightlight"),
+    ("Sound Settings", &["sound", "audio"], "sound"),
+    ("Notifications Settings", &[], "notifications"),
+    ("Power Settings", &["sleep", "battery"], "powersleep"),
+    ("Storage Settings", &[], "storagesense"),
+    ("Clipboard Settings", &[], "clipboard"),
+    ("About This PC", &["about this pc", "pc name"], "about"),
+    ("Bluetooth Settings", &["bluetooth"], "bluetooth"),
+    ("Printers Settings", &["printers", "scanners"], "printers"),
+    ("Mouse Settings", &["mouse"], "mousetouchpad"),
+    ("Touchpad Settings", &["touchpad", "trackpad"], "devices-touchpad"),
+    ("Keyboard Settings", &["keyboard"], "easeofaccess-keyboard"),
+    ("Network Settings", &["network"], "network-status"),
+    ("Wi-Fi Settings", &["wifi", "wi-fi"], "network-wifi"),
+    ("Ethernet Settings", &["ethernet"], "network-ethernet"),
+    ("VPN Settings", &["vpn"], "network-vpn"),
+    ("Proxy Settings", &["proxy"], "network-proxy"),
+    (
+        "Personalization Settings",
+        &["personalization", "wallpaper"],
+        "personalization",
+    ),
+    ("Taskbar Settings", &[], "taskbar"),
+    (
+        "Installed Apps Settings",
+        &["installed apps", "uninstall"],
+        "appsfeatures",
+    ),
+    ("Default Apps Settings", &["default apps"], "defaultapps"),
+    ("Startup Apps Settings", &["startup", "login items"], "startupapps"),
+    ("Accounts Settings", &[], "yourinfo"),
+    (
+        "Sign-in Options Settings",
+        &["sign-in", "windows hello"],
+        "signinoptions",
+    ),
+    ("Date & Time Settings", &["time zone"], "dateandtime"),
+    ("Language Settings", &["language"], "regionlanguage"),
+    ("Accessibility Settings", &["accessibility"], "easeofaccess"),
+    ("Privacy & Security Settings", &["privacy"], "privacy"),
+    ("Windows Update", &["windows update", "update"], "windowsupdate"),
+];
+
+/// The settings app whose page `url` opens (so the row can show that app's icon), as an `app:` value.
+pub fn settings_app(url: &str) -> Option<&'static str> {
+    if url.starts_with(SETTINGS_PANE_SCHEME) {
+        Some(SYSTEM_SETTINGS)
+    } else if url.starts_with(WINDOWS_SETTINGS_SCHEME) {
+        Some(WINDOWS_SETTINGS)
+    } else {
+        None
+    }
 }
 
 const LAUNCHPAD: &str = "/System/Applications/Launchpad.app";
@@ -130,18 +192,29 @@ pub fn macos_commands(exists: impl Fn(&Path) -> bool) -> Vec<StoredCommand> {
         entry("log-out", "Log Out…", &["logout", "log out"], script(LOG_OUT)),
         entry("launchpad", "Launchpad", &["launchpad", "apps"], app(launchpad)),
     ];
-    commands.extend(SETTINGS_PANES.iter().map(|(title, keywords, pane)| {
-        let id = format!("settings-{}", slug(title.trim_end_matches(" Settings")));
-        entry(
-            &id,
-            title,
-            keywords,
-            Action::Url {
-                url: format!("{SETTINGS_PANE_SCHEME}{pane}"),
-            },
-        )
-    }));
+    commands.extend(panes(SETTINGS_PANES, SETTINGS_PANE_SCHEME));
     commands
+}
+
+/// The built-in commands for Windows.
+pub fn windows_commands() -> Vec<StoredCommand> {
+    let settings = entry(
+        "settings",
+        "Settings",
+        &["settings", "preferences"],
+        app(WINDOWS_SETTINGS),
+    );
+    std::iter::once(settings)
+        .chain(panes(WINDOWS_SETTINGS_PAGES, WINDOWS_SETTINGS_SCHEME))
+        .collect()
+}
+
+fn panes(panes: &'static [(&str, &[&str], &str)], scheme: &'static str) -> impl Iterator<Item = StoredCommand> {
+    panes.iter().map(move |(title, keywords, pane)| {
+        let id = format!("settings-{}", slug(title.trim_end_matches(" Settings")));
+        let url = format!("{scheme}{pane}");
+        entry(&id, title, keywords, Action::Url { url })
+    })
 }
 
 /// `Privacy & Security` → `privacy-security`.
@@ -172,6 +245,7 @@ fn script(run: &str) -> Action {
 fn entry(id: &str, title: &str, keywords: &[&str], action: Action) -> StoredCommand {
     StoredCommand {
         id: format!("{ID_PREFIX}{id}"),
+        aliases: Vec::new(),
         command: Command {
             title: title.to_string(),
             enabled: true,
@@ -261,10 +335,41 @@ mod tests {
         match &bluetooth.command.action {
             Action::Url { url } => {
                 assert_eq!(url, "x-apple.systempreferences:com.apple.BluetoothSettings");
-                assert!(opens_settings_pane(url));
+                assert_eq!(settings_app(url), Some(SYSTEM_SETTINGS));
             }
             other => panic!("{other:?}"),
         }
-        assert!(!opens_settings_pane("https://example.com/"));
+        assert_eq!(settings_app("https://example.com/"), None);
+    }
+
+    #[test]
+    fn windows_settings_pages_have_ids_and_keywords_of_their_own() {
+        // Act
+        let commands = windows_commands();
+
+        // Assert
+        let mut ids: Vec<&str> = commands.iter().map(|stored| stored.id.as_str()).collect();
+        let mut keywords: Vec<&str> = commands
+            .iter()
+            .flat_map(|stored| stored.command.keywords.iter().map(String::as_str))
+            .collect();
+        let (all_ids, all_keywords) = (ids.len(), keywords.len());
+        ids.sort();
+        ids.dedup();
+        keywords.sort();
+        keywords.dedup();
+        assert_eq!(ids.len(), all_ids);
+        assert_eq!(keywords.len(), all_keywords);
+        let bluetooth = commands
+            .iter()
+            .find(|stored| stored.id == "system:settings-bluetooth")
+            .unwrap();
+        match &bluetooth.command.action {
+            Action::Url { url } => {
+                assert_eq!(url, "ms-settings:bluetooth");
+                assert_eq!(settings_app(url), Some(WINDOWS_SETTINGS));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

@@ -29,6 +29,9 @@ pub struct StoredCommand {
     /// The file name without `.yaml`.
     pub id: String,
     pub command: Command,
+    /// Other names an installed app is found by ([`crate::apps::InstalledApp::aliases`]). Unlike keywords, they rank
+    /// no higher than a title, so an app never takes over a keyword of a command. Empty for everything but apps.
+    pub aliases: Vec<String>,
 }
 
 /// A command file that could not be used.
@@ -122,7 +125,11 @@ impl Store {
                 Err(error) => Err(vec![Diagnostic::file(format!("could not read the file: {error}"))]),
             };
             match parsed {
-                Ok(command) => loaded.commands.push(StoredCommand { id, command }),
+                Ok(command) => loaded.commands.push(StoredCommand {
+                    id,
+                    command,
+                    aliases: Vec::new(),
+                }),
                 Err(problems) => loaded.broken.push(BrokenCommand { id, path, problems }),
             }
         }
@@ -357,11 +364,13 @@ mod tests {
             [
                 StoredCommand {
                     id: "alpha".into(),
-                    command: url_command("A", "https://a.example")
+                    command: url_command("A", "https://a.example"),
+                    aliases: vec![],
                 },
                 StoredCommand {
                     id: "zeta".into(),
-                    command: url_command("Z", "https://z.example")
+                    command: url_command("Z", "https://z.example"),
+                    aliases: vec![],
                 },
             ]
         );
@@ -434,7 +443,8 @@ mod tests {
             store.load_commands().unwrap().commands,
             [StoredCommand {
                 id: "open-github".into(),
-                command
+                command,
+                aliases: vec![],
             }]
         );
         assert_eq!(files_in_commands(&store), ["open-github.yaml"]);

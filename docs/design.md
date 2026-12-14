@@ -11,8 +11,8 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | Desktop app (`apps/desktop`): background process, tray, hotkey, launcher window | Implemented |
 | Per-command hotkeys | Implemented |
 | Command parameters and help (`github flintkey`) | Implemented |
-| App search with icons (macOS) | Implemented |
-| Built-in system commands (macOS) | Implemented |
+| App search with icons (macOS, Windows) | Implemented |
+| Built-in system commands (macOS; on Windows, Settings and its pages) | Implemented |
 | Built-in commands for Flintkey itself (settings, adding a command, the configuration folder) | Implemented (not checked on a real machine) |
 | Calculator in the launcher (`1+2*3`, `sqrt(2)`) | Implemented |
 | Quick translation (`quick_translate`, modifier keys + Enter; the Anthropic API, Claude Code, Codex, fm or a script) | Implemented (not checked on a real machine; each translator was run for real from the tests) |
@@ -29,11 +29,11 @@ the configuration is kept as files, can be shared across machines with Git, and 
 
 Not yet confirmed on real hardware:
 
-- All Windows behavior (running scripts with PowerShell, Windows Terminal, launching apps), including the released
-  installer: CI only shows that it builds and that the tests pass on Windows.
-  The assembled command lines are fixed by tests, but they have never been run on a real Windows machine.
-  This includes `flintkey-desktop.exe check`: the release build has no console, so its output may only arrive when
-  it is captured or redirected.
+- Windows behavior other than the launcher window, app search, and opening apps and the pages of Settings, which have
+  been used on a real Windows 11 machine. Running scripts with PowerShell, Windows Terminal and the released installer
+  are not checked: CI only shows that it builds and that the tests pass on Windows, and the assembled command lines
+  are fixed by tests. This includes `flintkey-desktop.exe check`: the release build has no console, so its output may
+  only arrive when it is captured or redirected.
 - Resolving real 1Password secrets. The input and output format of `op inject` has been confirmed,
   and resolution itself is tested with a stand-in `op`.
 - The Japanese IME has been checked on macOS (the display during composition, and that the Enter that commits does not run a command). Windows is not checked.
@@ -672,7 +672,7 @@ When there is input:
 1. A `keyword` (any of its aliases) exactly matches the input (case-insensitive)
 2. A `keyword` followed by whitespace and values, for a command with `params` (see [Parameters](#parameters))
 3. A `keyword` (any of its aliases) starts with the input
-4. A fuzzy match on `title` or `keyword` (characters may be skipped; word order does not matter)
+4. A fuzzy match on `title`, `keyword` or an app's aliases (characters may be skipped; word order does not matter)
 
 Within the same tier: for 4, match quality, then usage count, then title. For 1 to 3, usage count, then title.
 Commands that do not match are not shown. Symbols in the input such as `!` and `^` are matched as literal characters.
@@ -723,7 +723,8 @@ error page, for example) counts as not loading.
 
 Loading:
 
-- App icons are drawn by the system (`NSWorkspace`), so icons kept in an asset catalog work.
+- App icons are drawn by the system (`NSWorkspace`; on Windows the shell's `IShellItemImageFactory`), so icons kept
+  in an asset catalog or a Store package work.
 - Favicons: the root page of the site (`scheme://host:port/`) is fetched, never the command's own URL (opening it
   may do something, such as signing out). The `<link rel="icon">` / `apple-touch-icon` it declares are tried,
   scalable and larger first, then `/favicon.ico`. An icon link to another host that is `localhost`, `*.local` or a
@@ -780,7 +781,47 @@ Settings icon, as do command files whose `url` uses that scheme.
 | Software Update | `software update`, `update` |
 
 Their ids start with `system:`. A command file that opens System Settings (or any app) without arguments hides
-the duplicate app search entry, as other commands do. Windows and Linux have none yet.
+the duplicate app search entry, as other commands do.
+
+On Windows, Settings (`settings`, `preferences`) and its pages are built in. The pages open through `ms-settings:`
+URLs and show the Settings icon, as do command files whose `url` uses that scheme. Settings is also found by the name
+Windows gives it (`設定`). Some pages have no keyword, so that they do not rank above apps starting with the same
+letters; their title finds them.
+
+| Title | Keywords | Page (`ms-settings:…`) |
+|---|---|---|
+| Display Settings | `display`, `displays` | `display` |
+| Night Light Settings | `night light` | `nightlight` |
+| Sound Settings | `sound`, `audio` | `sound` |
+| Notifications Settings | | `notifications` |
+| Power Settings | `sleep`, `battery` | `powersleep` |
+| Storage Settings | | `storagesense` |
+| Clipboard Settings | | `clipboard` |
+| About This PC | `about this pc`, `pc name` | `about` |
+| Bluetooth Settings | `bluetooth` | `bluetooth` |
+| Printers Settings | `printers`, `scanners` | `printers` |
+| Mouse Settings | `mouse` | `mousetouchpad` |
+| Touchpad Settings | `touchpad`, `trackpad` | `devices-touchpad` |
+| Keyboard Settings | `keyboard` | `easeofaccess-keyboard` |
+| Network Settings | `network` | `network-status` |
+| Wi-Fi Settings | `wifi`, `wi-fi` | `network-wifi` |
+| Ethernet Settings | `ethernet` | `network-ethernet` |
+| VPN Settings | `vpn` | `network-vpn` |
+| Proxy Settings | `proxy` | `network-proxy` |
+| Personalization Settings | `personalization`, `wallpaper` | `personalization` |
+| Taskbar Settings | | `taskbar` |
+| Installed Apps Settings | `installed apps`, `uninstall` | `appsfeatures` |
+| Default Apps Settings | `default apps` | `defaultapps` |
+| Startup Apps Settings | `startup`, `login items` | `startupapps` |
+| Accounts Settings | | `yourinfo` |
+| Sign-in Options Settings | `sign-in`, `windows hello` | `signinoptions` |
+| Date & Time Settings | `time zone` | `dateandtime` |
+| Language Settings | `language` | `regionlanguage` |
+| Accessibility Settings | `accessibility` | `easeofaccess` |
+| Privacy & Security Settings | `privacy` | `privacy` |
+| Windows Update | `windows update`, `update` | `windowsupdate` |
+
+Linux has none.
 
 ## Built-in commands for Flintkey itself
 
@@ -1049,8 +1090,10 @@ prefix or keyword is needed.
 
 ## App search
 
-On macOS, installed apps are searched along with the commands, without a command file for each
+On macOS and Windows, installed apps are searched along with the commands, without a command file for each
 (`crates/flintkey-core/src/apps.rs`).
+
+On macOS:
 
 - An app is an `.app` bundle in `~/Applications`, `/Applications` or `/System/Applications`, or in a folder directly
   inside one of them (`Utilities`, the `… Apps.localized` folders browsers make for web apps), plus Finder. Bundles
@@ -1059,14 +1102,33 @@ On macOS, installed apps are searched along with the commands, without a command
 - Symlinks are followed, so an app built elsewhere can be made searchable by linking it into `~/Applications`.
 - The folders are read each time the launcher is shown (a few milliseconds); Spotlight is not used.
 - An app is matched by its file name as Finder shows it (`System Settings`, not a localized name such as
-  `システム設定`). It has no keywords, so it ranks as a fuzzy title match (tier 4).
+  `システム設定`).
+
+On Windows:
+
+- An app is an item of the shell's Apps folder (`shell:AppsFolder`), which holds the Start menu's desktop apps, Store
+  apps, web apps and Steam games alike (`apps/desktop/src-tauri/src/shell_apps.rs`). The manuals, web pages and
+  uninstallers that installers put there are left out, told by what they open and by name (`apps::from_shell`).
+- An app is matched by the name the Start menu shows, which may be in the user's language (`メモ帳`), and by aliases:
+  its program (`mstsc`) and the name of its Store package (`Notepad`). Aliases are not keywords, so an app never takes over a keyword of a command.
+- An app is opened through its `shell:AppsFolder\…` path, which the shell resolves.
+- A command whose `app:` is the name of an app, or an alias only one app has, opens that app the same way (Windows
+  itself cannot start an app by its Start menu name). A program given by its full path starts too, but is not matched
+  to an app: it shows no app icon and does not hide the app's row.
+- The shell takes about half a second to list the folder, so it is asked only off the main thread, and a list is used
+  for a minute before the next showing of the launcher (or change of a file) asks again. A newly installed app can be
+  missing until then.
+
+On both:
+
+- An app has no keywords, so it ranks as a fuzzy title match (tier 4).
 - Apps are not listed while the input is empty; only commands are.
 - An app that a command opens without arguments (`app:` naming it or its path) is not listed separately, so it does
   not appear twice. A command that passes arguments does not hide the app.
 - An app's id is `app:` followed by its path. Usage counts are kept by that id, like a command's.
 - Rows for apps, and for `type: app` commands whose app is found, show the app's icon (see [Icons](#icons)).
 
-Windows and Linux have no app search.
+Linux has no app search.
 
 ## Migrating from Alfred
 

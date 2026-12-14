@@ -18,6 +18,8 @@ mod panel;
 mod placement;
 mod session;
 mod settings_ui;
+#[cfg(windows)]
+mod shell_apps;
 mod showing;
 mod translating;
 mod watch;
@@ -1340,6 +1342,10 @@ fn main() -> ExitCode {
             build_tray(app.handle())?;
             app.state::<AppState>().session.lock().unwrap().reload_settings();
             sync_hotkeys(app.handle());
+            // `sync_hotkeys` does not wait for the Windows shell, so have its apps ready for the first showing.
+            if cfg!(windows) {
+                reload_in_background(app.handle(), EVENT_REFRESHED);
+            }
             let config_dir = app
                 .state::<AppState>()
                 .session

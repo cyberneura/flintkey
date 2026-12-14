@@ -15,9 +15,13 @@ use flintkey_core::{Action, Os, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+/// How long the apps read from the Windows shell are used before it is asked again. It takes half a second, and the
+/// files are read each time the launcher is shown or one of them changes.
+const SHELL_APPS_KEPT: Duration = Duration::from_secs(60);
 const SETTINGS_FILE: &str = "settings.yaml";
-/// The id of an installed app found by [`apps::scan`]. No command file can have it: `:` is not in file names
+/// The id of an installed app found by [`apps::scan`] or [`apps::from_shell`]. No command file can have it: `:` is not in file names
 /// Flintkey writes, and the folder is read on macOS, where Finder shows `:` as `/`.
 const APP_ID_PREFIX: &str = "app:";
 
@@ -113,8 +117,10 @@ pub struct Session {
     command_warnings: Vec<String>,
     icon_config: IconConfig,
     icon_problems: Vec<String>,
-    app_folders: Vec<PathBuf>,
+    app_source: AppSource,
     apps: Vec<InstalledApp>,
+    /// When `apps` was last read from the Windows shell.
+    shell_apps_read: Option<Instant>,
     /// Built-in commands: Flintkey's own (`flintkey_core::builtin`), then those for the OS
     /// (`flintkey_core::system`).
     system: Vec<StoredCommand>,
@@ -133,12 +139,34 @@ pub struct Session {
     help_outputs: HashMap<String, Result<String, String>>,
 }
 
+/// Where installed apps are looked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AppSource {
+    Folders(Vec<PathBuf>),
+    /// The Apps folder of the Windows shell.
+    Shell,
+}
+
+impl AppSource {
+    /// `None` if the shell does not answer.
+    fn read(&self) -> Option<Vec<InstalledApp>> {
+        match self {
+            AppSource::Folders(folders) => Some(apps::scan(folders)),
+            #[cfg(windows)]
+            AppSource::Shell => crate::shell_apps::items().map(apps::from_shell),
+            #[cfg(not(windows))]
+            AppSource::Shell => None,
+        }
+    }
+}
+
 /// Reads the commands, usage counts and apps from disk. Built by [`Session::reading`].
 pub struct Reading {
     number: u64,
     store: Store,
     usage_path: PathBuf,
-    app_folders: Vec<PathBuf>,
+    /// `None` keeps the apps the session has.
+    app_source: Option<AppSource>,
 }
 
 /// What [`Reading::read`] found, for [`Session::apply`].
@@ -147,33 +175,36 @@ pub struct Read {
     icons: std::io::Result<Result<IconConfig, Vec<flintkey_core::Diagnostic>>>,
     commands: std::io::Result<LoadedCommands>,
     usage: Usage,
-    apps: Vec<InstalledApp>,
+    /// `None` keeps the apps the session has.
+    apps: Option<Vec<InstalledApp>>,
 }
 
 impl Reading {
-    /// Apps are found by their file name; the folders are read, not Spotlight.
+    /// On macOS apps are found by their file name; the folders are read, not Spotlight.
     pub fn read(&self) -> Read {
         Read {
             number: self.number,
             icons: self.store.load_icons(),
             commands: self.store.load_commands(),
             usage: Usage::load(&self.usage_path),
-            apps: apps::scan(&self.app_folders),
+            apps: self.app_source.as_ref().and_then(AppSource::read),
         }
     }
 }
 
 impl Session {
     pub fn new(config_dir: PathBuf, state_dir: &Path, home: PathBuf, os: Os) -> Self {
-        let app_folders = if os == Os::Macos {
-            apps::folders(&home)
-        } else {
-            Vec::new()
+        let app_source = match os {
+            Os::Macos => AppSource::Folders(apps::folders(&home)),
+            Os::Windows => AppSource::Shell,
+            Os::Linux => AppSource::Folders(Vec::new()),
         };
         let mut system = builtin::commands();
-        if os == Os::Macos {
-            system.extend(flintkey_core::system::macos_commands(Path::exists));
-        }
+        system.extend(match os {
+            Os::Macos => flintkey_core::system::macos_commands(Path::exists),
+            Os::Windows => flintkey_core::system::windows_commands(),
+            Os::Linux => Vec::new(),
+        });
         Self {
             store: Store::new(config_dir),
             usage_path: state_dir.join(USAGE_FILE),
@@ -187,8 +218,9 @@ impl Session {
             command_warnings: Vec::new(),
             icon_config: IconConfig::default(),
             icon_problems: Vec::new(),
-            app_folders,
+            app_source,
             apps: Vec::new(),
+            shell_apps_read: None,
             system,
             entries: Vec::new(),
             entry_icons: Vec::new(),
@@ -200,9 +232,9 @@ impl Session {
         }
     }
 
-    /// Searches `folders` for apps instead of the system's Applications folders. With none, no folder is read.
+    /// Searches `folders` for apps instead of where the system keeps them. With none, nothing is read.
     pub fn with_app_folders(mut self, folders: Vec<PathBuf>) -> Self {
-        self.app_folders = folders;
+        self.app_source = AppSource::Folders(folders);
         self
     }
 
@@ -243,20 +275,26 @@ impl Session {
     }
 
     /// Reads `commands/*.yaml`, the usage counts and the installed apps again, holding the session the whole time.
-    /// The app uses [`Session::reading`] instead, so the session is not locked while the disk is read.
+    /// The app uses [`Session::reading`] instead, so the session is not locked while the disk is read. Apps from the
+    /// Windows shell are read only that way: waiting for them here would hold up the main thread.
     pub fn reload(&mut self) {
-        let read = self.reading().read();
-        self.apply(read);
+        let mut reading = self.reading();
+        reading.app_source.take_if(|source| *source == AppSource::Shell);
+        self.apply(reading.read());
     }
 
     /// What [`Session::reload`] reads, detached from the session so it can be read without holding its lock.
     pub fn reading(&mut self) -> Reading {
         self.readings_started += 1;
+        let shell_is_recent = self.app_source == AppSource::Shell
+            && self
+                .shell_apps_read
+                .is_some_and(|when| when.elapsed() < SHELL_APPS_KEPT);
         Reading {
             number: self.readings_started,
             store: Store::new(self.store.root().to_path_buf()),
             usage_path: self.usage_path.clone(),
-            app_folders: self.app_folders.clone(),
+            app_source: (!shell_is_recent).then(|| self.app_source.clone()),
         }
     }
 
@@ -286,7 +324,10 @@ impl Session {
             }
         };
         self.usage = read.usage;
-        self.apps = read.apps;
+        if let Some(apps) = read.apps {
+            self.apps = apps;
+            self.shell_apps_read = Some(Instant::now());
+        }
         match read.commands {
             Ok(loaded) => {
                 self.command_files = loaded.commands.len() + loaded.broken.len();
@@ -348,6 +389,7 @@ impl Session {
             .filter(|installed| !opened.contains(&installed.path.as_path()))
             .map(|installed| StoredCommand {
                 id: format!("{APP_ID_PREFIX}{}", installed.path.display()),
+                aliases: installed.aliases.clone(),
                 command: flintkey_core::Command {
                     title: installed.name.clone(),
                     enabled: true,
@@ -371,8 +413,18 @@ impl Session {
         let system = self
             .system
             .iter()
-            .filter(|built_in| self.commands.iter().all(|stored| stored.id != built_in.id));
-        self.entries = self.commands.iter().chain(system).cloned().chain(found).collect();
+            .filter(|built_in| self.commands.iter().all(|stored| stored.id != built_in.id))
+            .cloned()
+            .map(|mut built_in| {
+                // It hides the app it opens, which on Windows may have been the only entry in the user's language.
+                if let Action::App { app, .. } = &built_in.command.action
+                    && let Some(installed) = apps::find(&self.apps, app, &self.home)
+                {
+                    built_in.aliases.push(installed.name.clone());
+                }
+                built_in
+            });
+        self.entries = self.commands.iter().cloned().chain(system).chain(found).collect();
         let mut problems = Vec::new();
         self.entry_icons = self
             .entries
@@ -399,17 +451,13 @@ impl Session {
             icons.extend(resolve(own, format!("commands/{}.yaml", stored.id)));
         }
         match &command.action {
-            Action::Url { url } if flintkey_core::system::opens_settings_pane(url) => icons.extend(
-                apps::find(&self.apps, flintkey_core::system::SYSTEM_SETTINGS, &self.home).map(|installed| {
-                    IconRef::App {
-                        path: installed.path.display().to_string(),
-                    }
-                }),
-            ),
-            // Only the site's root is ever requested for it (see `favicon::site_root`).
-            Action::Url { url } => {
-                icons.extend(flintkey_core::favicon::site_root(url).map(|root| IconRef::Favicon { url: root }))
-            }
+            Action::Url { url } => match flintkey_core::system::settings_app(url) {
+                Some(app) => icons.extend(apps::find(&self.apps, app, &self.home).map(|installed| IconRef::App {
+                    path: installed.path.display().to_string(),
+                })),
+                // Only the site's root is ever requested for it (see `favicon::site_root`).
+                None => icons.extend(flintkey_core::favicon::site_root(url).map(|root| IconRef::Favicon { url: root })),
+            },
             Action::App { app, .. } => {
                 icons.extend(apps::find(&self.apps, app, &self.home).map(|installed| IconRef::App {
                     path: installed.path.display().to_string(),
@@ -543,12 +591,21 @@ impl Session {
         let values = params::after_keyword(&command.keywords, typed)
             .map(|rest| params::values(&command.params, rest))
             .unwrap_or_default();
-        let action = params::bind(
+        let mut action = params::bind(
             &command.action,
             &command.params,
             &values,
             params::Shell::of(self.os, shell),
         )?;
+        // Windows cannot start an app by the name the Start menu shows, which is how `find` may have known it (and
+        // hidden the app's own row).
+        if self.os == Os::Windows
+            && let Action::App { app, args } = &mut action
+            && args.is_empty()
+            && let Some(installed) = apps::find(&self.apps, app, &self.home)
+        {
+            *app = installed.path.display().to_string();
+        }
         launch::plan(&action, &self.machine(shell, path)).map_err(|error| error.to_string())
     }
 
@@ -1244,7 +1301,74 @@ mod tests {
     }
 
     #[test]
-    fn apps_are_only_searched_on_macos() {
+    fn the_shell_is_asked_only_in_the_background_and_not_again_right_away() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command("shared", "title: Editor\ntype: app\napp: Visual Studio Code\n");
+        let mut session = Session::new(
+            fixture.dir.path().join("config"),
+            &fixture.dir.path().join("state"),
+            PathBuf::from("/Users/me"),
+            Os::Windows,
+        );
+        let shell_app = |name: &str, id: &str| apps::ShellItem {
+            name: name.into(),
+            id: id.into(),
+            target: None,
+        };
+        let settings = flintkey_core::system::WINDOWS_SETTINGS;
+        let listed = apps::from_shell(vec![
+            shell_app("メモ帳", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+            shell_app("Visual Studio Code", "Microsoft.VisualStudioCode"),
+            shell_app("設定", settings.strip_prefix(apps::APPS_FOLDER).unwrap()),
+        ]);
+
+        // Act
+        session.reload();
+        let first = session.reading();
+        let asks_at_first = first.app_source == Some(AppSource::Shell);
+        session.apply(Read {
+            number: first.number,
+            icons: first.store.load_icons(),
+            commands: first.store.load_commands(),
+            usage: Usage::default(),
+            apps: Some(listed),
+        });
+        let asks_again = session.reading().app_source.is_some();
+        session.reload();
+        let apps_after_reload = session.apps.len();
+        session.shell_apps_read = Instant::now().checked_sub(SHELL_APPS_KEPT);
+        let asks_later = session.reading().app_source.is_some();
+
+        // Assert
+        assert!(asks_at_first);
+        assert!(!asks_again);
+        assert_eq!(apps_after_reload, 3);
+        assert!(asks_later);
+        let notepad = session.search("notepad");
+        assert_eq!(notepad[0].title, "メモ帳");
+        assert_eq!(
+            session.plan(&notepad[0].id, "", None, None),
+            Ok(Plan::Open {
+                target: r"shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into()
+            })
+        );
+        // A command naming the app as the Start menu does hides the app's row, so it must open the app itself.
+        assert_eq!(
+            session.plan("shared", "", None, None),
+            Ok(Plan::Open {
+                target: r"shell:AppsFolder\Microsoft.VisualStudioCode".into()
+            })
+        );
+        // The built-in command stands in for the app it opens, under the app's name too; pages show its icon.
+        assert_eq!(ids(&session.search("設定")), ["system:settings"]);
+        let bluetooth = session.search("bluetooth");
+        assert_eq!(bluetooth[0].id, "system:settings-bluetooth");
+        assert_eq!(bluetooth[0].icons, [IconRef::App { path: settings.into() }]);
+    }
+
+    #[test]
+    fn linux_has_no_app_search() {
         // Arrange
         let fixture = Fixture::new();
         let mut session = Session::new(
@@ -1258,7 +1382,7 @@ mod tests {
         session.reload();
 
         // Assert
-        assert!(session.app_folders.is_empty());
+        assert!(session.apps.is_empty());
     }
 
     #[test]

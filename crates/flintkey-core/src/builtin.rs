@@ -132,6 +132,7 @@ pub fn commands() -> Vec<StoredCommand> {
         .iter()
         .map(|entry| StoredCommand {
             id: format!("{ID_PREFIX}{}", entry.id),
+            aliases: Vec::new(),
             command: Command {
                 title: entry.title.to_string(),
                 enabled: true,
