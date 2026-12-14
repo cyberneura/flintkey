@@ -30,6 +30,8 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
   - `src-tauri/src/settings_ui.rs`: Commands for the settings window. `forms.rs` converts its forms to and from
     the core types (pure functions).
   - `src-tauri/src/about.rs`: What the About pane shows: the version and the build time that `build.rs` embeds.
+  - `src-tauri/src/login.rs`: Start at login. On macOS it writes the LaunchAgent itself (the core's `login_item.rs`
+    builds the plist, with `ProcessType` `Interactive`); elsewhere `tauri-plugin-autostart` keeps the item.
   - `src/`: The launcher window's page. Key handling is in `src/lib/keys.ts`; the hint after a keyword and Enter on
     a missing value in `src/lib/params.ts` (the same splitting rule as the core's `params.rs`).
   - `src/settings/` and `settings.html`: The settings window's page. The panes that edit `settings.yaml` (General

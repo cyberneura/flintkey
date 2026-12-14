@@ -5,6 +5,7 @@
 
 use crate::forms::{CommandForm, SettingsForm};
 use crate::hotkeys;
+use crate::login;
 use crate::{AppState, sync_hotkeys};
 use flintkey_core::chat::{self, Provider};
 use flintkey_core::launch::{self, Machine};
@@ -14,7 +15,6 @@ use flintkey_core::{Command, Os, hotkey, parse_command, settings, translate};
 use serde::Serialize;
 use std::path::Path;
 use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::Shortcut;
 
 /// Sent to the settings window when a command started with "Try" fails after it was planned.
@@ -570,15 +570,13 @@ pub fn command_try(app: AppHandle, state: State<'_, AppState>, id: String) -> Re
 /// so it is changed at once rather than with Save.
 #[tauri::command]
 pub fn launch_at_login(app: AppHandle) -> Result<bool, Problems> {
-    app.autolaunch().is_enabled().map_err(|error| vec![error.to_string()])
+    login::is_enabled(&app).map_err(|error| vec![error])
 }
 
 #[tauri::command]
 pub fn launch_at_login_set(app: AppHandle, enabled: bool) -> Result<bool, Problems> {
-    let manager = app.autolaunch();
-    let changed = if enabled { manager.enable() } else { manager.disable() };
-    changed.map_err(|error| vec![error.to_string()])?;
-    manager.is_enabled().map_err(|error| vec![error.to_string()])
+    login::set(&app, enabled).map_err(|error| vec![error])?;
+    login::is_enabled(&app).map_err(|error| vec![error])
 }
 
 /// Shows a command file (or the configuration folder, without an id) in Finder / Explorer.

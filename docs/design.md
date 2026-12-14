@@ -1222,6 +1222,16 @@ it inline before any stylesheet loads.
   macOS, the `Run` registry key on Windows). It is not stored in `settings.yaml`. The checkbox shows whether
   that item exists; turning Flintkey off under System Settings > Login Items on macOS leaves the item in place, so
   the checkbox stays on.
+  - The LaunchAgent (`Flintkey.plist`) sets `ProcessType` to `Interactive`. Without it launchd limits the CPU use
+    and I/O of the job (`launchd.plist(5)`): measured on macOS 27, all its threads run at priority 20 where an
+    ordinary process has 31, and on a busy machine the hotkey is answered seconds late, while a Flintkey started
+    from Finder is not affected.
+  - At startup Flintkey replaces a `Flintkey.plist` that is exactly what it used to write (no `ProcessType`) with
+    the one it writes now, keeping the program path the file names. A file that differs from the old one anywhere
+    else was changed by its owner and is left alone; turning the checkbox off and on writes a new one. launchd reads
+    the file at the next login.
+  - A `Flintkey.plist` that is a symbolic link is written where the link points, and not at all while the link's
+    target is missing.
 - Saving registers the hotkeys again at once; a hotkey that cannot be registered is shown as a problem.
 
 ### Quick translation, Quick chat
