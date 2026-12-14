@@ -335,8 +335,11 @@ the whole configuration: reread what you wrote against the rules above, and tell
   row, above the commands it matches. Only a command whose keyword is exactly the input stays above it. Do not name a
   command file `calc:result`: that turns the calculator off.
 - On macOS, installed apps, System Settings and its panes, the screen saver, locking, restarting and logging out are
-  already in the launcher without any file. Add a command for an app only to give it a keyword, a hotkey or
-  arguments.
+  already in the launcher without any file. On Windows, so are installed apps (desktop and Store), Settings and its
+  pages. Add a command for an app only to give it a keyword, a hotkey or arguments.
+- On Windows, `app` is an app's name as the Start menu shows it (which can be in the user's language), a program
+  (`notepad`, `C:\Tools\app.exe`) or `shell:AppsFolder\<id>`, with the id from `Get-StartApps` in PowerShell. With
+  `args` it has to be a program. A page of Settings is a `url` such as `ms-settings:bluetooth`.
 - Flintkey's own settings are in the launcher without any file, on every OS: Flintkey Settings (`flintkey`,
   `config`), Flintkey Commands (`commands`), Add New Command… (`new command`, `add command`, optionally followed by
   the title or a web address for the new command), Quick Translation Settings, Quick Chat Settings, Send To Settings

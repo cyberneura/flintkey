@@ -106,7 +106,7 @@ Before writing, look for what would go wrong when it runs, and tell the user pla
   `;`, quotes and `$(…)` in it run as shell code) and in the places the reference lists, where `check` warns.
 - A secret written into `run` or `env` as plain text ends up in the file. Use an `op://` reference.
 - A command that deletes, overwrites, sends or costs something runs at once when picked, with no confirmation.
-- An app that is already in the launcher (on macOS, every installed app) needs no command unless it gets a keyword,
+- An app that is already in the launcher (on macOS and Windows, every installed app) needs no command unless it gets a keyword,
   a hotkey or arguments.
 
 Then show the whole file and its name, write it once the user agrees, run `check`, and say what it printed.

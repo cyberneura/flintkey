@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "flintkey-core"
-version = "0.24.1"
+version = "0.25.0"
 dependencies = [
  "nucleo-matcher",
  "open",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "flintkey-desktop"
-version = "0.24.1"
+version = "0.25.0"
 dependencies = [
  "flintkey-core",
  "libc",
@@ -1161,6 +1161,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "open",
+ "png",
  "serde",
  "serde_json",
  "tauri",
@@ -1171,6 +1172,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "toml 1.2.1+spec-1.1.0",
+ "windows",
 ]
 
 [[package]]

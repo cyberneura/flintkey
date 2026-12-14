@@ -70,7 +70,8 @@ impl Searcher {
             let title_score = score(&stored.command.title);
             let fuzzy = keywords
                 .iter()
-                .filter_map(|keyword| score(keyword))
+                .chain(&stored.aliases)
+                .filter_map(|name| score(name))
                 .chain(title_score)
                 .max();
             let tier = if keywords.contains(&lowered_query) {
@@ -109,6 +110,7 @@ mod tests {
     fn command(id: &str, title: &str, keyword: Option<&str>, pin: bool) -> StoredCommand {
         StoredCommand {
             id: id.into(),
+            aliases: vec![],
             command: Command {
                 title: title.into(),
                 enabled: true,
@@ -348,5 +350,18 @@ mod tests {
 
         // Assert
         assert_eq!(order, ["log", "git"]);
+    }
+
+    #[test]
+    fn an_alias_finds_an_app_but_never_outranks_a_keyword() {
+        // Arrange
+        let mut notepad = command("notepad", "メモ帳", None, false);
+        notepad.aliases = vec!["Notepad".into()];
+        let commands = [notepad, command("mine", "My notes", Some("notepad"), false)];
+        let usage = used(&[("notepad", 5)]);
+
+        // Act / Assert
+        assert_eq!(ranked(&commands, &usage, "notepad"), ["mine", "notepad"]);
+        assert_eq!(ranked(&commands, &usage, "メモ"), ["notepad"]);
     }
 }

@@ -1,6 +1,6 @@
 //! The pictures shown in the launcher's rows: app icons, image files, images on the web and site favicons.
 //!
-//! An app's icon is the one Finder shows, which is not always a file in the bundle (many apps keep it in an asset
+//! An app's icon is the one Finder (or on Windows the Start menu) shows, which is not always a file in the bundle (many apps keep it in an asset
 //! catalog), so it is drawn by the system. Images from the web are kept on disk, so the launcher does not go to the
 //! network each time it is shown.
 
@@ -82,7 +82,7 @@ impl Icons {
 
     fn load(&self, icon: &IconRef) -> Option<Vec<u8>> {
         match icon {
-            IconRef::App { path } if path.ends_with(".app") => {
+            IconRef::App { path } if path.ends_with(".app") || path.starts_with(flintkey_core::apps::APPS_FOLDER) => {
                 let _drawing = self.drawing.lock().unwrap();
                 draw(path)
             }
@@ -311,7 +311,12 @@ fn draw(path: &str) -> Option<Vec<u8>> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn draw(path: &str) -> Option<Vec<u8>> {
+    crate::shell_apps::icon(path)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn draw(_path: &str) -> Option<Vec<u8>> {
     None
 }

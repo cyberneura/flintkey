@@ -21,6 +21,8 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
   - `src-tauri/src/session.rs`: State that does not depend on the window (loading, search, planning a run).
   - `src-tauri/src/showing.rs`: A number per showing of the window, and accepting run requests (pure state).
   - `src-tauri/src/hotkeys.rs`: Decides the set of shortcuts to register from the hotkeys in the settings (pure functions).
+  - `src-tauri/src/shell_apps.rs`: Lists the Windows shell's Apps folder and draws its icons (Windows only). Which items
+    are apps, and their aliases, are decided in the core's `apps.rs`.
   - `src-tauri/src/panel.rs`: Replaces the window with an NSPanel on macOS.
   - `src-tauri/src/watch.rs`: Watches the configuration folder; a change reloads the files and the hotkeys.
   - `src-tauri/src/help.rs`: Runs a command's `help_run` (time limit, process group) and cleans its output.
@@ -117,5 +119,5 @@ dependencies, regenerate `THIRD-PARTY-NOTICES.txt` with `scripts/generate-third-
   Launching the app again while it is running shows the window, so you can open the window without pressing the hotkey.
   Single-instance detection does not depend on the settings folder, so if your everyday Flintkey is running, quit it
   first (otherwise only the everyday instance's window appears and the test settings are not used).
-- Windows behavior has not been checked on a real machine. After running it on a Windows machine, update "Status" in
+- Only part of the Windows behavior has been checked on a real machine. After checking more of it, update "Status" in
   `docs/design.md`.

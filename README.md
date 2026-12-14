@@ -9,8 +9,8 @@ Supported OSes are macOS (primary) and Windows. The design is in [docs/design.md
 It stays in the menu bar (the system tray on Windows) and opens an input window with a hotkey (`alt+space` by default).
 Settings can be edited in the settings window (tray menu → Settings…, ⌘, in the launcher, or right-click a command in the launcher → Edit Command…) or directly as YAML files.
 Changes to the files (an editor, `git pull`) take effect immediately.
-On macOS, installed apps can be searched and opened too, with their icons, without writing a command for each.
-System Settings (and panes such as Bluetooth, Network, VPN, Keyboard and Privacy & Security), the screen saver, locking the screen, restarting, logging out and Launchpad are built in as well.
+Installed apps can be searched and opened too, with their icons, without writing a command for each (on Windows, desktop and Store apps alike).
+On macOS, System Settings (and panes such as Bluetooth, Network, VPN, Keyboard and Privacy & Security), the screen saver, locking the screen, restarting, logging out and Launchpad are built in as well. On Windows, Settings and its pages (Bluetooth, Network, Display, Sound and more) are.
 Flintkey's own settings are in the launcher too, on every OS: `config` opens the settings window, and `add command Team Wiki` (or `add command https://example.com/wiki`) starts a new command with that title or URL.
 A calculation typed in the launcher (`2^10`, `sqrt(2)*3`, `sin(pi/4)`) is answered in the first row; Enter copies the result.
 With `quick_translate` in `settings.yaml`, Option+Enter (configurable) translates the typed text between two languages, with the English pronunciation and a button to hear it. The translator is your choice: Claude Code or Codex (your installed CLI, no API key), the model on the Mac (`fm`), the Anthropic API, or a shell script of your own.
@@ -31,7 +31,8 @@ brew install --cask cyberneura/tap/flintkey
 
 Windows: download the installer (`Flintkey_<version>_x64-setup.exe`) from
 [Releases](https://github.com/cyberneura/flintkey/releases). It is not signed, so SmartScreen asks before running it.
-The Windows build is made by CI but has not been tried on a real Windows machine yet.
+The launcher, app search and the Settings pages have been used on a real Windows machine; scripts, terminals and the
+released installer have not.
 
 ## Example settings
 
