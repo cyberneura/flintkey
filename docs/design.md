@@ -989,6 +989,10 @@ model on the Mac, fm (`fm respond`, Apple Foundation Models)
   after 2 seconds). On macOS and Linux the agent leads a process group of its own, and the signals go to the whole
   group, so the tools and MCP servers it started end with it; once the agent has ended, whatever is left in the group
   is killed. On Windows only the agent itself is stopped.
+- What Claude Code or Codex writes to standard error is shown in the window as an error, line by line. When the
+  agent ends by itself, the note that it exited waits for the end of its standard error, so that the lines it wrote
+  come first, but for at most 1 second: something the agent started may keep standard error open (on Windows nothing
+  ends what it started, so the note can come that much later). Lines that arrive after the note are not shown.
 - Claude Code and Codex start with a guide to Flintkey (`apps/desktop/src-tauri/src/chat_guide.rs`): that they run
   inside Flintkey, this machine's configuration folder and the app binary that answers `check`, how to work out a
   new launcher item with the user (asking for what is missing, and pointing out what would go wrong when it runs:
