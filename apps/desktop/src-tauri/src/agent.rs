@@ -28,6 +28,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -44,6 +45,12 @@ pub const CHAT: &str = "chat";
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long standard error is waited for after a process ended, before its exit is reported.
 const STDERR_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long the reader of standard output may wait for more output after a process ended, before its exit is reported.
+const STDOUT_TIMEOUT: Duration = Duration::from_secs(1);
+/// The most standard output is waited for after a process ended, even while output keeps coming.
+const STDOUT_LIMIT: Duration = Duration::from_secs(5);
+/// How often a running process is looked at to notice that it ended.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Apple's command, by its full path: other tools are called `fm` too, and one of them could come first on the PATH.
 pub const FM: &str = "/usr/bin/fm";
@@ -336,11 +343,14 @@ impl Agents {
         Ok((command, saved))
     }
 
-    /// An fm process ended by itself with `code`: what it saved to `saved` becomes the transcript of `conversation`
-    /// when it succeeded and the conversation is still going; otherwise it is thrown away.
-    fn finish_turn(&self, conversation: u32, saved: &Path, code: Option<i32>) {
+    /// The fm process of `turn` ended by itself with `code`: what it saved to `saved` becomes the transcript of
+    /// `conversation` when it succeeded, the turn was not stopped and the conversation is still going; otherwise it is
+    /// thrown away. A stop can arrive after the process ended, while its last output is relayed, so it is looked at here,
+    /// under the same lock as the stop.
+    fn finish_turn(&self, conversation: u32, turn: u32, saved: &Path, code: Option<i32>) {
         let processes = self.0.lock().expect("agent lock");
         let kept = code == Some(0)
+            && !processes.stopped.contains(&turn)
             && processes.conversations.contains(&conversation)
             && fs::rename(saved, transcript_of(&processes.transcripts, conversation)).is_ok();
         if !kept {
@@ -553,6 +563,22 @@ fn for_each_chunk(mut reader: impl Read, mut on_chunk: impl FnMut(String)) {
 }
 
 /// Reads line by line. A line with invalid UTF-8 is repaired on its own instead of stopping the relay.
+/// Reads from `inner`, noting in `waiting` when a read began to wait for data, so that waiting for output can be told
+/// apart from relaying what was read.
+struct Watched<R> {
+    inner: R,
+    waiting: Arc<Mutex<Option<Instant>>>,
+}
+
+impl<R: Read> Read for Watched<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        *self.waiting.lock().expect("waiting lock") = Some(Instant::now());
+        let read = self.inner.read(buffer);
+        *self.waiting.lock().expect("waiting lock") = None;
+        read
+    }
+}
+
 fn for_each_line(reader: impl Read, mut on_line: impl FnMut(String)) {
     let mut reader = BufReader::new(reader);
     let mut buffer = Vec::new();
@@ -830,8 +856,8 @@ fn fm_arguments(model: &str, save: &Path, resume: Option<&Path>) -> Vec<String> 
 fn fm_sink(agents: &Agents, conversation: u32, saved: PathBuf, sink: Sink) -> Sink {
     let agents = agents.clone();
     Arc::new(move |event| {
-        if let Event::Exit { code, .. } = &event {
-            agents.finish_turn(conversation, &saved, *code);
+        if let Event::Exit { id, code } = &event {
+            agents.finish_turn(conversation, *id, &saved, *code);
         }
         sink(event);
     })
@@ -1043,15 +1069,29 @@ impl Agents {
             });
         });
 
+        // Standard output is read on a thread of its own, which drops `done` at the end of the output. The process is
+        // watched from the thread below, so its end is noticed even while something it started keeps standard output
+        // open. `waiting` tells that thread whether the reader is waiting for more output or still relaying some.
+        let (done, output_done) = std::sync::mpsc::channel::<()>();
+        let waiting = Arc::new(Mutex::new(None));
+        let stdout = Watched {
+            inner: stdout,
+            waiting: Arc::clone(&waiting),
+        };
+        let relay = Arc::clone(&sink);
+        thread::spawn(move || {
+            let _done = done;
+            match output {
+                Output::Lines => for_each_line(stdout, |line| relay(Event::Line { id, line })),
+                Output::Text => for_each_chunk(stdout, |text| relay(Event::Chunk { id, text })),
+            }
+        });
+
         let processes = Arc::clone(&self.0);
         thread::spawn(move || {
-            match output {
-                Output::Lines => for_each_line(stdout, |line| sink(Event::Line { id, line })),
-                Output::Text => for_each_chunk(stdout, |text| sink(Event::Chunk { id, text })),
-            }
-            // The process may still run after closing its standard output. Keep it in the list (so it can be stopped)
-            // until it has ended, and end it from here after the grace period.
-            let deadline = Instant::now() + EXIT_TIMEOUT;
+            // When standard output ended while the process still runs. Keep it in the list (so it can be stopped) until
+            // it has ended, and end it from here after the grace period.
+            let mut output_ended: Option<Instant> = None;
             let code = loop {
                 let mut processes = processes.lock().expect("agent lock");
                 // Not in the list: whoever stopped it cleans up, and no exit is reported.
@@ -1061,17 +1101,19 @@ impl Agents {
                 match process.child.try_wait() {
                     Ok(Some(status)) => {
                         let process = processes.map.remove(&id).expect("found above");
-                        // The agent ended by itself. A tool or MCP server it started may still run without holding
-                        // standard output; once out of the list, nothing else would find its group. The group id is the
+                        // The agent ended by itself. A tool or MCP server it started may still run, holding standard
+                        // output or not; once out of the list, nothing else would find its group. The group id is the
                         // agent's id (`process_group(0)`), and it cannot have been reused while a member is left; with
-                        // none left the signal fails harmlessly.
+                        // none left the signal normally fails harmlessly (the id was freed just now, so it is unlikely to
+                        // have been taken again). Killing them also closes the pipes they held, so the readers come to
+                        // the end of what the agent wrote.
                         #[cfg(unix)]
                         signal_group(&process.child, libc::SIGKILL);
                         #[cfg(not(unix))]
                         drop(process);
                         break status.code();
                     }
-                    Ok(None) if Instant::now() < deadline => {}
+                    Ok(None) if output_ended.is_none_or(|ended| ended.elapsed() < EXIT_TIMEOUT) => {}
                     _ => {
                         if let Some(process) = processes.map.remove(&id) {
                             terminate(&mut processes, process);
@@ -1080,16 +1122,42 @@ impl Agents {
                     }
                 }
                 drop(processes);
-                thread::sleep(Duration::from_millis(50));
+                if output_ended.is_some() {
+                    thread::sleep(POLL_INTERVAL);
+                } else if let Err(RecvTimeoutError::Disconnected) = output_done.recv_timeout(POLL_INTERVAL) {
+                    // Wakes at the end of the output, or after the interval to look at the process again.
+                    output_ended = Some(Instant::now());
+                }
             };
+            let exited = Instant::now();
+            // What the process wrote to standard output before it ended may still be on its way, and the page shows
+            // nothing that arrives after the exit: let the reader finish first. While it relays what it has read, it is
+            // waited for: what is left in the pipe is the agent's own output. Once it has waited for more output for
+            // `STDOUT_TIMEOUT` since the end, something the process started holds standard output open (on Windows
+            // nothing ends it; elsewhere one that left the group), and it is not waited for. `STDOUT_LIMIT` bounds the
+            // whole wait, far above the time a pipe's buffer takes to relay, in case that process keeps writing.
+            if output_ended.is_none() {
+                loop {
+                    if let Err(RecvTimeoutError::Disconnected) = output_done.recv_timeout(POLL_INTERVAL) {
+                        break;
+                    }
+                    let quiet = waiting
+                        .lock()
+                        .expect("waiting lock")
+                        .is_some_and(|since: Instant| since.max(exited).elapsed() >= STDOUT_TIMEOUT);
+                    if quiet || exited.elapsed() >= STDOUT_LIMIT {
+                        break;
+                    }
+                }
+            }
             // Standard error is read on another thread, so its last lines may still be on their way, and the page shows
             // nothing that arrives after the exit: wait for that thread first. Bounded, as something the process started
-            // may hold standard error open after it ended. A text process that succeeded shows none of it, so nothing
-            // is waited for.
+            // may hold standard error open after it ended; the time is counted from the end, so it runs together with
+            // the wait for standard output. A text process that succeeded shows none of it, so nothing is waited for.
             if live || code != Some(0) {
-                let deadline = Instant::now() + STDERR_TIMEOUT;
+                let deadline = exited + STDERR_TIMEOUT;
                 // Only a text process's lines come through here. A JSON process's went out as they arrived, and for it
-                // this ends when its reader has.
+                // this ends when its reader has. Lines already received are taken even when the time is up.
                 while let Ok(line) = kept.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                     sink(Event::Stderr {
                         id,
@@ -1103,6 +1171,14 @@ impl Agents {
                             "fm needs Apple's terms agreed to on this Mac first: run `sudo fm license` in a terminal."
                                 .to_string(),
                     });
+                }
+            }
+            // Stopped while its last output was relayed: as for one stopped before, the page has moved on and an fm
+            // turn must not be kept.
+            {
+                let processes = processes.lock().expect("agent lock");
+                if processes.stopped.contains(&id) || processes.generation != generation {
+                    return;
                 }
             }
             sink(Event::Exit { id, code });
@@ -2062,6 +2138,170 @@ mod tests {
             agents.stop_all_and_wait();
         }
 
+        /// Whether the process numbered `pid` still exists, waiting up to 5 seconds for it to end.
+        fn outlives(pid: libc::pid_t) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // SAFETY: only checks whether a process exists.
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                if Instant::now() >= deadline {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            false
+        }
+
+        #[test]
+        fn the_exit_is_reported_while_a_grandchild_keeps_stdout_open() {
+            // Arrange: the agent ends, leaving a grandchild holding standard output. The grandchild's id comes on
+            // standard error.
+            let agents = Agents::default();
+            let (sink, events) = collector();
+            let command = shell("sleep 30 2>/dev/null & echo $! >&2; exit 7");
+
+            // Act
+            let started = Instant::now();
+            agents
+                .launch(1, 0, command, Policy::Claude, None, sink)
+                .expect("launched");
+            let seen = wait_for(&events, exited);
+
+            // Assert: the exit arrives without waiting for the grandchild, after the error line…
+            assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+            let [Event::Stderr { line, .. }, Event::Exit { code: Some(7), .. }] = seen.as_slice() else {
+                panic!("unexpected events: {seen:?}");
+            };
+            let grandchild: libc::pid_t = line.trim().parse().expect("a process id");
+            // …and the grandchild does not outlive the agent.
+            assert!(!outlives(grandchild), "the grandchild outlived the agent");
+        }
+
+        #[test]
+        fn the_output_of_the_agent_comes_before_its_exit_while_a_grandchild_keeps_stdout_open() {
+            // Arrange: each line takes longer to reach the window than the reader may wait for more output, so the
+            // exit has to wait for the lines being relayed, not for a time.
+            let agents = Agents::default();
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let collected = Arc::clone(&events);
+            let sink: Sink = Arc::new(move |event| {
+                if matches!(event, Event::Line { .. }) {
+                    thread::sleep(STDOUT_TIMEOUT + Duration::from_millis(200));
+                }
+                collected.lock().expect("events lock").push(event);
+            });
+            let command = shell("printf 'first\\nsecond\\n'; sleep 30 2>/dev/null & exit 0");
+
+            // Act
+            agents
+                .launch(1, 0, command, Policy::Claude, None, sink)
+                .expect("launched");
+            let seen = wait_for(&events, exited);
+
+            // Assert
+            assert_eq!(
+                seen,
+                [
+                    Event::Line {
+                        id: 1,
+                        line: "first".to_string()
+                    },
+                    Event::Line {
+                        id: 1,
+                        line: "second".to_string()
+                    },
+                    Event::Exit { id: 1, code: Some(0) }
+                ]
+            );
+        }
+
+        #[test]
+        fn the_exit_does_not_wait_for_a_process_that_left_the_group_and_keeps_stdout_open() {
+            // Arrange: the grandchild starts a session of its own, so the kill of the agent's group does not reach it,
+            // and it keeps standard output open. It writes its id to a file once out of the group, and the agent waits
+            // for that before it ends.
+            let dir = tempfile::tempdir().expect("temporary folder");
+            let marker = dir.path().join("grandchild");
+            let agents = Agents::default();
+            let (sink, events) = collector();
+            let command = shell(&format!(
+                "perl -MPOSIX -e 'POSIX::setsid(); open(my $f, \">\", $ARGV[0]) or die; print $f $$; close $f; sleep 30' \
+                 '{}' 2>/dev/null & while [ ! -s '{0}' ]; do sleep 0.05; done; echo before; exit 2",
+                marker.display()
+            ));
+
+            // Act
+            let started = Instant::now();
+            agents
+                .launch(1, 0, command, Policy::Claude, None, sink)
+                .expect("launched");
+            let seen = wait_for(&events, exited);
+            let waited = started.elapsed();
+            let grandchild: Option<libc::pid_t> = fs::read_to_string(&marker)
+                .ok()
+                .and_then(|text| text.trim().parse().ok());
+            if let Some(grandchild) = grandchild {
+                // SAFETY: only signals the process the test started.
+                unsafe {
+                    libc::kill(grandchild, libc::SIGKILL);
+                }
+            }
+
+            // Assert: the line comes first, and the exit after the time given to standard output and not much more.
+            assert!(grandchild.is_some(), "{seen:?}");
+            assert!(
+                seen.contains(&Event::Line {
+                    id: 1,
+                    line: "before".to_string()
+                }),
+                "{seen:?}"
+            );
+            assert_eq!(seen.last(), Some(&Event::Exit { id: 1, code: Some(2) }));
+            assert!(waited >= STDOUT_TIMEOUT, "{waited:?}");
+            assert!(waited < STDOUT_LIMIT + Duration::from_secs(5), "{waited:?}");
+        }
+
+        #[test]
+        fn a_process_stopped_while_its_output_is_relayed_reports_no_exit() {
+            // Arrange: the line is held on its way to the window until the test lets it go.
+            let agents = Agents::default();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let released = Mutex::new(released);
+            let (entered, entering) = std::sync::mpsc::channel::<()>();
+            let entered = Mutex::new(entered);
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let collected = Arc::clone(&events);
+            let sink: Sink = Arc::new(move |event| {
+                if matches!(event, Event::Line { .. }) {
+                    let _ = entered.lock().expect("entered lock").send(());
+                    let _ = released.lock().expect("release lock").recv();
+                }
+                collected.lock().expect("events lock").push(event);
+            });
+            agents
+                .launch(1, 0, shell("echo answer; exit 0"), Policy::Claude, None, sink)
+                .expect("launched");
+            entering
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the line is on its way");
+            // Wait until the process has ended and been taken out of the list.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while agents.0.lock().expect("agent lock").map.contains_key(&1) {
+                assert!(Instant::now() < deadline, "the end of the process was not noticed");
+                thread::sleep(Duration::from_millis(20));
+            }
+
+            // Act: stopped before the line reaches the window.
+            agents.stop(1, 0);
+            drop(release);
+
+            // Assert: the line arrives, the exit does not.
+            let seen = wait_for(&events, |event| matches!(event, Event::Line { .. }));
+            thread::sleep(STDOUT_TIMEOUT);
+            let seen_later = events.lock().expect("events lock").clone();
+            assert_eq!(seen, seen_later);
+            assert!(!seen_later.iter().any(exited), "{seen_later:?}");
+        }
+
         #[test]
         fn a_start_requested_before_a_reset_is_refused() {
             // Arrange
@@ -2264,10 +2504,10 @@ mod tests {
             // Act: a first turn that succeeds, a second that fails after fm saved it, then a third.
             let (first, first_saved) = agents.fm_command("fm", "system", 7, 8).expect("command");
             fs::write(&first_saved, "first").expect("saved");
-            agents.finish_turn(7, &first_saved, Some(0));
+            agents.finish_turn(7, 8, &first_saved, Some(0));
             let (second, second_saved) = agents.fm_command("fm", "system", 7, 9).expect("command");
             fs::write(&second_saved, "second").expect("saved");
-            agents.finish_turn(7, &second_saved, Some(1));
+            agents.finish_turn(7, 9, &second_saved, Some(1));
             let (third, _) = agents.fm_command("fm", "", 7, 10).expect("command");
 
             // Assert
@@ -2308,6 +2548,29 @@ mod tests {
         }
 
         #[test]
+        fn an_fm_turn_stopped_after_its_process_ended_is_not_kept() {
+            // Arrange: a turn whose process has ended and saved its answer, stopped before its exit was reported.
+            let dir = tempfile::tempdir().expect("temp dir");
+            let folder = dir.path().join("transcripts");
+            let agents = Agents::with_transcripts(folder.clone());
+            agents.claim(7, 0).expect("claimed");
+            let (_, saved) = agents.fm_command("fm", "system", 7, 8).expect("command");
+            fs::write(&saved, "stopped").expect("saved");
+
+            // Act
+            agents.stop(8, 0);
+            agents.finish_turn(7, 8, &saved, Some(0));
+
+            // Assert: the conversation goes on without the stopped answer.
+            assert!(
+                !folder.join("7.json").exists(),
+                "the stopped turn became the transcript"
+            );
+            assert!(!saved.exists(), "what the stopped turn saved is thrown away");
+            assert!(agents.fm_command("fm", "system", 7, 9).is_ok());
+        }
+
+        #[test]
         fn a_stopped_fm_conversation_is_forgotten_and_takes_no_more_messages() {
             // Arrange: two conversations with a transcript each, and a turn of the first still running.
             let dir = tempfile::tempdir().expect("temp dir");
@@ -2320,14 +2583,14 @@ mod tests {
                     .fm_command("fm", "system", conversation, 100 + conversation)
                     .expect("command");
                 fs::write(&saved, "saved").expect("saved");
-                agents.finish_turn(conversation, &saved, Some(0));
+                agents.finish_turn(conversation, 100 + conversation, &saved, Some(0));
             }
             let (_, running) = agents.fm_command("fm", "system", 7, 8).expect("command");
             fs::write(&running, "late").expect("saved");
 
             // Act: New chat stops conversation 7; its running turn then ends successfully.
             agents.stop(7, 0);
-            agents.finish_turn(7, &running, Some(0));
+            agents.finish_turn(7, 8, &running, Some(0));
             let after_stop = agents.fm_command("fm", "system", 7, 9);
             let never_begun = agents.fm_command("fm", "system", 8, 9);
 

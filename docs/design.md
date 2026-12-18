@@ -993,6 +993,23 @@ model on the Mac, fm (`fm respond`, Apple Foundation Models)
   agent ends by itself, the note that it exited waits for the end of its standard error, so that the lines it wrote
   come first, but for at most 1 second: something the agent started may keep standard error open (on Windows nothing
   ends what it started, so the note can come that much later). Lines that arrive after the note are not shown.
+- The end of the agent is noticed from the process itself, not from the end of its standard output, which a tool or
+  MCP server it started may hold open. The lines the agent wrote to standard output before it ended come before the
+  note: while they are being relayed they are waited for, and the wait stops once the reader has waited for more output
+  for 1 second after the end (5 seconds at most in all). Standard error's 1 second is counted from the end too, so the
+  two waits run together. A stop that arrives while the last lines are relayed still means no note (and an fm turn
+  stopped that way is not kept).
+
+  | The agent ended, and something it started holds… | macOS / Linux | Windows |
+  |---|---|---|
+  | standard output | The group is killed, which closes the output; the agent's last lines, then the note | Nothing is stopped; the note after the agent's last lines, once the output has been quiet for 1 second |
+  | standard error | The group is killed; the note after the last error lines (1 second at most) | Nothing is stopped; the note after 1 second at most |
+  | both | As above | The note after about 1 second |
+  | nothing | The note at once, after the last lines | The same |
+
+  A process that left the group (a new session) is not killed on macOS / Linux either, and is treated as on Windows.
+  On Windows the threads reading what the leftover process holds end only when it ends; what they read after the note
+  is not shown.
 - Claude Code and Codex start with a guide to Flintkey (`apps/desktop/src-tauri/src/chat_guide.rs`): that they run
   inside Flintkey, this machine's configuration folder and the app binary that answers `check`, how to work out a
   new launcher item with the user (asking for what is missing, and pointing out what would go wrong when it runs:
