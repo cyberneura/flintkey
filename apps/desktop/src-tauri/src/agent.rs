@@ -42,7 +42,7 @@ pub const CHAT: &str = "chat";
 
 /// How long a process asked to stop gets before it is killed.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long the rest of a failed text process's standard error is waited for after it ended.
+/// How long standard error is waited for after a process ended, before its exit is reported.
 const STDERR_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Apple's command, by its full path: other tools are called `fm` too, and one of them could come first on the PATH.
@@ -1050,8 +1050,7 @@ impl Agents {
                 Output::Text => for_each_chunk(stdout, |text| sink(Event::Chunk { id, text })),
             }
             // The process may still run after closing its standard output. Keep it in the list (so it can be stopped)
-            // until it has ended, and end it from here after the grace period. Standard error is not waited for: a
-            // grandchild may hold it open.
+            // until it has ended, and end it from here after the grace period.
             let deadline = Instant::now() + EXIT_TIMEOUT;
             let code = loop {
                 let mut processes = processes.lock().expect("agent lock");
@@ -1083,19 +1082,21 @@ impl Agents {
                 drop(processes);
                 thread::sleep(Duration::from_millis(50));
             };
-            // What a text process wrote to standard error is shown only when it failed. For the JSON processes it
-            // went out as it arrived, and the end of their standard error is not waited for (a grandchild may hold it
-            // open).
-            if !live && code != Some(0) {
-                // Bounded: something the process started may hold its standard error open after it ended.
+            // Standard error is read on another thread, so its last lines may still be on their way, and the page shows
+            // nothing that arrives after the exit: wait for that thread first. Bounded, as something the process started
+            // may hold standard error open after it ended. A text process that succeeded shows none of it, so nothing
+            // is waited for.
+            if live || code != Some(0) {
                 let deadline = Instant::now() + STDERR_TIMEOUT;
+                // Only a text process's lines come through here. A JSON process's went out as they arrived, and for it
+                // this ends when its reader has.
                 while let Ok(line) = kept.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                     sink(Event::Stderr {
                         id,
                         line: strip_ansi(&line),
                     });
                 }
-                if code == Some(FM_NOT_AGREED) {
+                if !live && code == Some(FM_NOT_AGREED) {
                     sink(Event::Stderr {
                         id,
                         line:
@@ -1943,15 +1944,88 @@ mod tests {
             agents
                 .launch(1, 0, command, Policy::Claude, None, sink)
                 .expect("launched");
-            let seen = wait_for(&events, exited);
+            let seen = wait_for(&events, |event| matches!(event, Event::Stderr { .. }));
 
-            assert_eq!(
-                seen.first(),
-                Some(&Event::Stderr {
+            assert!(
+                seen.contains(&Event::Stderr {
                     id: 1,
                     line: "ERROR tool disabled".to_string()
-                })
+                }),
+                "{seen:?}"
             );
+        }
+
+        /// Collects events like [`collector`], but an error line is held back for as long as `held` says.
+        fn slow_errors(held: impl Fn() + Send + Sync + 'static) -> (Sink, Arc<Mutex<Vec<Event>>>) {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let collected = Arc::clone(&events);
+            let sink: Sink = Arc::new(move |event| {
+                if matches!(event, Event::Stderr { .. }) {
+                    held();
+                }
+                collected.lock().expect("events lock").push(event);
+            });
+            (sink, events)
+        }
+
+        #[test]
+        fn the_errors_of_the_process_are_reported_before_its_exit() {
+            // A machine busy enough to hold the error line past `STDERR_TIMEOUT` gets the exit first with the code as it
+            // should be, so a run that took that long says nothing and is tried again.
+            for id in 1..=5 {
+                // Arrange: the error line is still on its way when the process has ended.
+                let agents = Agents::default();
+                let (sink, events) = slow_errors(|| thread::sleep(Duration::from_millis(300)));
+                let command = shell("echo 'not signed in' >&2; exit 1");
+
+                // Act
+                let started = Instant::now();
+                agents
+                    .launch(id, 0, command, Policy::Claude, None, sink)
+                    .expect("launched");
+                let seen = wait_for(&events, exited);
+
+                // Assert
+                if started.elapsed() < STDERR_TIMEOUT {
+                    assert_eq!(
+                        seen,
+                        [
+                            Event::Stderr {
+                                id,
+                                line: "not signed in".to_string()
+                            },
+                            Event::Exit { id, code: Some(1) }
+                        ]
+                    );
+                    return;
+                }
+            }
+            panic!("every run took longer than the time given to standard error");
+        }
+
+        #[test]
+        fn the_exit_does_not_wait_for_errors_that_never_arrive() {
+            // Arrange: the error line is held until the test lets it go, as when something keeps standard error open.
+            let agents = Agents::default();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let released = Mutex::new(released);
+            let (sink, events) = slow_errors(move || {
+                let _ = released.lock().expect("release lock").recv();
+            });
+
+            // Act
+            let started = Instant::now();
+            agents
+                .launch(1, 0, shell("echo late >&2; exit 1"), Policy::Claude, None, sink)
+                .expect("launched");
+            let seen = wait_for(&events, exited);
+            let waited = started.elapsed();
+            drop(release);
+
+            // Assert: the exit came alone, after the time given to standard error and not much more.
+            assert_eq!(seen, [Event::Exit { id: 1, code: Some(1) }]);
+            assert!(waited >= STDERR_TIMEOUT, "{waited:?}");
+            assert!(waited < STDERR_TIMEOUT + Duration::from_secs(5), "{waited:?}");
         }
 
         #[test]
