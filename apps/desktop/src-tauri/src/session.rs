@@ -881,6 +881,10 @@ mod tests {
             "double",
             "title: Double\nkeyword: 2*2\ntype: url\nurl: https://example.com\n",
         );
+        fixture.command(
+            "pair",
+            "title: Pair\nkeyword: 33\ntype: url\nurl: https://example.com\n",
+        );
         let mut session = fixture.session(Os::Macos);
         session.reload();
 
@@ -888,6 +892,7 @@ mod tests {
         let calculated = session.search("1 + 2");
         let typed = session.search("s");
         let keyword = session.search("2*2");
+        let without_symbols = session.search("3*3");
 
         // Assert
         assert_eq!(calculated[0].id, calc::ID);
@@ -899,6 +904,8 @@ mod tests {
         assert_eq!(ids(&typed), vec!["site"]);
         // A keyword typed exactly stays first; the answer comes right after it.
         assert_eq!(ids(&keyword)[..2], ["double", calc::ID]);
+        // A keyword that is the input only without its symbols is found, but the answer stays first.
+        assert_eq!(ids(&without_symbols)[..2], [calc::ID, "pair"]);
     }
 
     // Windows does not allow `:` in a file name.

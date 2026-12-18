@@ -117,6 +117,7 @@ help_run: gh repo list example --limit 20
 - The keyword is matched ignoring case, as the whole input or followed by whitespace (`gh` and `gh x` match, `ghx`
   does not). Avoid a keyword that is another command's keyword plus a space and more: `git log` is listed first only
   when typed exactly; with values after it (`git log main`), the `git` command can come first and take `log main`.
+  Values are taken only after the keyword as it is written (`gh-pr 12`, not `ghpr 12`).
 - The text after the keyword is split at whitespace, one word per parameter in order; the last one takes the rest of
   the line, spaces included. Only the last value can contain a space.
 - While the keyword is typed, the launcher shows the values still to type (`<name>` required, `[name]` optional).
@@ -264,6 +265,10 @@ end, list items indented under their key, and the keys in this order, leaving ou
   with `.` or contain `/`, `\` or `:`.
 - No key stores a position in the list. The launcher ranks by keyword, match, `pin` (while the input is empty) and
   use.
+- A keyword is also found without its spaces and symbols (`gitlog`, `git log` and `git_log` find `git-log`; from
+  Flintkey 0.25.2), below a keyword typed exactly and below a command taking the rest as values (`g mail` is `g`
+  with `mail` before `gmail`). So two keywords that differ only in spaces or symbols (`c` and `c++`) are listed
+  together for either input. An alias for another spelling is only needed to type values after it.
 
 **Removing a command:** delete its file, or set `enabled: false` to keep it for later.
 

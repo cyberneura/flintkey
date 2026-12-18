@@ -671,11 +671,28 @@ When there is input:
 
 1. A `keyword` (any of its aliases) exactly matches the input (case-insensitive)
 2. A `keyword` followed by whitespace and values, for a command with `params` (see [Parameters](#parameters))
-3. A `keyword` (any of its aliases) starts with the input
-4. A fuzzy match on `title`, `keyword` or an app's aliases (characters may be skipped; word order does not matter)
+3. The input has a space or a symbol, and a `keyword` starts with it as typed (`git-` for the keyword `git-log`)
+4. A `keyword` is the input once spaces and symbols are dropped from both (`gitlog`, `git log` and `git_log` for the
+   keyword `git-log`)
+5. A `keyword` starts with the input, compared the same way
+6. A fuzzy match on `title`, `keyword` or an app's aliases (characters may be skipped; word order does not matter)
 
-Within the same tier: for 4, match quality, then usage count, then title. For 1 to 3, usage count, then title.
-Commands that do not match are not shown. Symbols in the input such as `!` and `^` are matched as literal characters.
+Within the same tier: for 6, match quality, then usage count, then title. For 1 to 5, usage count, then title.
+Commands that do not match are not shown.
+
+Spaces and symbols in the input:
+
+- 4 and 5 compare only letters and digits (as Unicode defines them). Everything else is dropped from the keyword and
+  from the input.
+- 3 keeps a keyword that is still being typed above a shorter one: without it, `git-` would list the keyword `git`
+  (4) above `git-log` (5). It needs a space or a symbol in the input, so `gitlog` lists `git-log` (4) above
+  `gitlogger` (5).
+- In 6, a symbol in the input does not have to be in the name (`git-hub` finds `GitHub`). When the name has it, it
+  adds to the match quality (`notepad++` lists `Notepad++` above `Notepad`). Symbols have no special meaning (`!`
+  and `^` do not work as in fzf). Whitespace of any kind, a full-width space included, separates the words.
+- An input without a letter or a digit (`!!`) is matched as typed.
+- 2 needs the keyword as it is written, because values are split from it at whitespace. It stays above 4: `g mail`
+  is `g` taking `mail` first, and a command whose keyword is `gmail` after it.
 
 Usage counts are kept in `usage.json` in the state folder.
 
@@ -1121,7 +1138,7 @@ On Windows:
 
 On both:
 
-- An app has no keywords, so it ranks as a fuzzy title match (tier 4).
+- An app has no keywords, so it ranks as a fuzzy title match (tier 6).
 - Apps are not listed while the input is empty; only commands are.
 - An app that a command opens without arguments (`app:` naming it or its path) is not listed separately, so it does
   not appear twice. A command that passes arguments does not hide the app.

@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "flintkey-core"
-version = "0.25.1"
+version = "0.25.2"
 dependencies = [
  "nucleo-matcher",
  "open",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "flintkey-desktop"
-version = "0.25.1"
+version = "0.25.2"
 dependencies = [
  "flintkey-core",
  "libc",
