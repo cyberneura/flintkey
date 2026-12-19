@@ -1,25 +1,37 @@
 # Flintkey
 
-A keyboard launcher. Its settings live in files, so they can be shared across machines with Git. The same settings are planned to be editable from a UI as well.
+A keyboard launcher. Its settings live in files, so they can be shared across machines with Git.
 
 Website: https://www.cyberneura.com/app/flintkey
 
-Supported OSes are macOS (primary) and Windows. The design is in [docs/design.md](docs/design.md).
+Supported OSes are macOS (primary) and Windows.
+
+![Typing a calculation, a command with a value, and a web search in the launcher](docs/images/demo.gif)
+
+## What it can do
 
 It stays in the menu bar (the system tray on Windows) and opens an input window with a hotkey (`alt+space` by default).
-Settings can be edited in the settings window (tray menu → Settings…, ⌘, in the launcher, or right-click a command in the launcher → Edit Command…) or directly as YAML files.
-Changes to the files (an editor, `git pull`) take effect immediately.
-Installed apps can be searched and opened too, with their icons, without writing a command for each (on Windows, desktop and Store apps alike).
-On macOS, System Settings (and panes such as Bluetooth, Network, VPN, Keyboard and Privacy & Security), the screen saver, locking the screen, restarting, logging out and Launchpad are built in as well. On Windows, Settings and its pages (Bluetooth, Network, Display, Sound and more) are.
-Flintkey's own settings are in the launcher too, on every OS: `config` opens the settings window, and `add command Team Wiki` (or `add command https://example.com/wiki`) starts a new command with that title or URL.
-A calculation typed in the launcher (`2^10`, `sqrt(2)*3`, `sin(pi/4)`) is answered in the first row; Enter copies the result.
-With `quick_translate` in `settings.yaml`, Option+Enter (configurable) translates the typed text between two languages, with the English pronunciation and a button to hear it. The translator is your choice: Claude Code or Codex (your installed CLI, no API key), the model on the Mac (`fm`), the Anthropic API, or a shell script of your own.
-With `quick_chat`, Command+Enter (configurable) opens a chat with Claude Code or Codex (your installed CLI) in a folder you choose, or with the model on the Mac (`fm`, Apple Foundation Models, macOS 27 and later), starting with the typed text. Claude Code and Codex start knowing Flintkey's configuration, so you can ask them how something is set up or to add a launcher item, and they walk you through it.
-The keys held with Enter can be several modifier keys, and the left or the right key of a pair (`shift+meta`, `right-alt`).
-Both can be turned on in the settings window too.
-When nothing matches what you typed, the list offers to send the text somewhere instead: Search Google, Send to ChatGPT, Send to Claude, Send to Spotlight. The list is yours to change (`send_to`: any web address or shell command), and a destination can have keys of its own that send to it with Enter. No prefixes: type first, choose where it goes afterwards.
-Rows show the command's own icon, the site's favicon or app's icon, the tag's icon, or a default icon for the type.
-There is no plugin support yet.
+**[See every feature with screenshots →](docs/features.md)**
+
+- **Commands are files.** One YAML file per command, so the folder can be shared across machines with Git. Changes
+  (an editor, `git pull`) take effect immediately. A command opens a URL or an app, or runs a script or a terminal
+  command, and can have its own global hotkey.
+- **Values after the keyword.** `github flintkey` opens that repository; the launcher shows what is still to type and
+  a help line you write.
+- **Apps and system settings, built in.** Installed apps are listed with their icons. On macOS, System Settings panes,
+  locking the screen, restarting and more; on Windows, the Settings pages.
+- **Calculator.** `2^10`, `sqrt(2)*3`, `sin(pi/4)` are answered in the first row; Enter copies the result.
+- **Send it somewhere.** When nothing matches, send the text to Google, ChatGPT, Claude or Spotlight, or to any web
+  address or shell command you add. No prefixes: type first, choose afterwards.
+- **Quick translate (Option+Enter).** Translates between two languages with the English pronunciation, using
+  Claude Code, Codex, the model on the Mac (`fm`), the Anthropic API or your own script.
+- **Quick chat (Command+Enter).** Opens a chat with Claude Code, Codex or the model on the Mac, starting with the typed
+  text. The agent knows Flintkey's configuration, so it can help you add a command.
+- **Mistakes are shown at once.** Problems in the settings are listed at the bottom of the launcher, and
+  `flintkey-desktop check` lists them from the terminal.
+
+Settings can also be edited in the settings window. There is no plugin support yet.
+The design is in [docs/design.md](docs/design.md).
 
 ## Installing
 
@@ -168,7 +180,7 @@ registered without an error (Flintkey cannot detect the overlap). Disable the Al
 |---|---|
 | `crates/flintkey-core` | Core that does not depend on a rendering engine |
 | `apps/desktop` | Desktop app (Tauri 2 + Svelte 5 + Tailwind 4) |
-| `docs` | Design |
+| `docs` | Feature guide with screenshots (`features.md`), design (`design.md`) |
 | `skills` | The skill for AI coding agents that edit the settings |
 | `spikes` | Experiments behind design decisions (YAML editing, UI engine comparison). Not part of the product |
 
