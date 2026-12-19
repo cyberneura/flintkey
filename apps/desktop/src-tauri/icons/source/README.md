@@ -12,7 +12,14 @@ cp /tmp/flintkey-icons/{32x32.png,128x128.png,128x128@2x.png,icon.icns} apps/des
 rsvg-convert -w 44 -h 44 tray.svg -o apps/desktop/src-tauri/icons/tray-template.png
 ```
 
-`icon.ico` (Windows: the exe, the taskbar and the tray) has no transparent border, because Windows does
+`tray-windows.png` (the system tray outside macOS) is `icon.svg` without its background plate, cropped to the star,
+so the shape fills the 16px the tray gives it:
+
+```shell
+sed -e 's/viewBox="0 0 1024 1024"/viewBox="144 152 736 736"/' -e '/<rect /d' icon.svg | rsvg-convert -w 32 -h 32 -o apps/desktop/src-tauri/icons/tray-windows.png
+```
+
+`icon.ico` (Windows: the exe and the taskbar) has no transparent border, because Windows does
 not add one and a border makes the icon look small there. Render only the background plate of `icon.svg`:
 
 ```shell

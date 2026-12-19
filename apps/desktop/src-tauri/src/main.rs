@@ -1206,9 +1206,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .icon(tauri::include_image!("icons/tray-template.png"))
         .icon_as_template(true);
     // In system trays, left click conventionally opens the window and right click the menu.
+    // The app icon's plate is as dark as the taskbar, so at tray size only the small shape inside it shows.
+    // The tray image has no plate and its shape fills the canvas.
     #[cfg(not(target_os = "macos"))]
     let tray = tray
-        .icon(app.default_window_icon().cloned().expect("the bundle has an icon"))
+        .icon(tauri::include_image!("icons/tray-windows.png"))
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
