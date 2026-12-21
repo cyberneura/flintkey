@@ -17,6 +17,8 @@ mod login;
 #[cfg(target_os = "macos")]
 mod panel;
 mod placement;
+#[cfg(target_os = "macos")]
+mod quit;
 mod session;
 mod settings_ui;
 #[cfg(windows)]
@@ -1268,6 +1270,22 @@ fn main() -> ExitCode {
     // macOS writes its login item itself (`login.rs`).
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_autostart::Builder::new().build());
+    // ⌘Q asks first (`quit.rs`): the default menu's Quit gives way to an item without the shortcut.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(|app| {
+            let menu = Menu::default(app)?;
+            match menu.items()?.first().and_then(|item| item.as_submenu().cloned()) {
+                Some(app_menu) => quit::replace_menu_item(app, &app_menu)?,
+                None => eprintln!("flintkey: the default menu has no app menu; its Quit quits without asking"),
+            }
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == quit::MENU_ID {
+                app.exit(0);
+            }
+        });
     builder
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -1345,6 +1363,7 @@ fn main() -> ExitCode {
                 let converted = unsafe { panel::convert(window.ns_window()?) };
                 app.state::<AppState>().panel.store(converted, Ordering::Relaxed);
                 login::upgrade(app.handle());
+                quit::watch_command_q(app.handle());
             }
             build_tray(app.handle())?;
             app.state::<AppState>().session.lock().unwrap().reload_settings();
