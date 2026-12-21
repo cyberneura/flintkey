@@ -100,6 +100,15 @@ Weaknesses that come from choosing Tauri:
 - Stays resident with an icon in the menu bar on macOS and in the task tray on Windows. On macOS it does not appear in the Dock or the app switcher.
 - Tray menu: About Flintkey / Show Flintkey / Settings… / Open Config Folder / Quit Flintkey.
   On Windows, left-clicking the icon shows the window and right-clicking shows the menu.
+- On macOS, Command+Q asks before quitting (`src-tauri/src/quit.rs`). In the settings or the chat window the question
+  is a sheet on that window, and Quit or a second Command+Q quits. In the launcher (a panel that hides when it loses
+  the focus) it is a free-standing alert that only its Quit / Cancel buttons answer: without a parent window the
+  dialog plugin draws it through the system (`CFUserNotificationDisplayAlert`), so this app does not see the keys
+  pressed while it is up. A held-down Command+Q does not answer the question. Choosing Quit Flintkey from the app
+  menu or the tray menu with the mouse quits without asking; the app menu's Quit item has no shortcut, so a
+  Command+Q the key monitor misses does nothing. While a sheet is waiting, Command+Q in another window brings that
+  window forward instead. A `hotkey` set to `cmd+q` is registered with the system and takes the key before this
+  check, so it runs the hotkey as configured. The Dock's Quit, logging out and shutting down are not affected.
 - Pressing the `hotkey` in `settings.yaml` shows the window. Pressing it while the window is shown hides it.
 - Pressing a command file's `hotkey` runs that command without showing the window.
   If it fails, the window reports it (handled the same way as in "Error display").
