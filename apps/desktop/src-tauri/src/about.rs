@@ -5,6 +5,11 @@ use serde::Serialize;
 /// When this binary was built, in seconds since 1970 (UTC). Written by `build.rs`.
 const BUILT_AT: &str = env!("FLINTKEY_BUILT_AT");
 
+// Embedded rather than read from the bundle's resources, so the text always matches this binary, also when it runs
+// outside a bundle (`tauri dev`).
+const LICENSE: &str = include_str!("../../../../LICENSE");
+const THIRD_PARTY_NOTICES: &str = include_str!("../../../../THIRD-PARTY-NOTICES.txt");
+
 #[derive(Serialize)]
 pub struct AboutInfo {
     version: &'static str,
@@ -24,6 +29,16 @@ pub fn about_info() -> AboutInfo {
         zone: zone_abbreviation(built_at),
         repository: env!("CARGO_PKG_REPOSITORY"),
     }
+}
+
+/// Flintkey's own license, then the licenses of the libraries it bundles.
+#[tauri::command]
+pub fn third_party_notices() -> String {
+    format!(
+        "Flintkey is licensed under the MIT License:\n\n{}\n\n{}",
+        LICENSE.trim_end(),
+        THIRD_PARTY_NOTICES
+    )
 }
 
 /// Off the main thread: on macOS this waits for `/usr/bin/open` to finish.
@@ -65,6 +80,19 @@ mod tests {
     #[test]
     fn the_build_script_embeds_the_build_time_as_a_number() {
         assert!(BUILT_AT.parse::<i64>().is_ok(), "{BUILT_AT}");
+    }
+
+    #[test]
+    fn the_notices_start_with_flintkeys_own_license() {
+        // Act
+        let text = third_party_notices().replace("\r\n", "\n");
+
+        // Assert
+        assert!(
+            text.starts_with("Flintkey is licensed under the MIT License:\n\nMIT License\n"),
+            "{text:.80}"
+        );
+        assert!(text.contains("\n\nTHIRD-PARTY NOTICES\n"));
     }
 
     #[cfg(unix)]

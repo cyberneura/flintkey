@@ -6,6 +6,7 @@
   import AboutPane from './AboutPane.svelte';
   import CommandsPane from './CommandsPane.svelte';
   import GeneralPane from './GeneralPane.svelte';
+  import LicensesPane from './LicensesPane.svelte';
   import QuickChatPane from './QuickChatPane.svelte';
   import QuickTranslatePane from './QuickTranslatePane.svelte';
   import SendToPane from './SendToPane.svelte';
@@ -22,7 +23,8 @@
     { value: 'send', label: 'Send to' },
     { value: 'about', label: 'About' },
   ] as const;
-  type Pane = (typeof panes)[number]['value'];
+  // Licenses is a page of About, without an entry of its own in the list.
+  type Pane = (typeof panes)[number]['value'] | 'licenses';
 
   let pane = $state<Pane>('general');
   const os = $derived<Os>(settings.page?.os ?? 'macos');
@@ -41,6 +43,7 @@
     if (!request) return;
     const named = panes.find((item) => item.value === request.pane);
     if (named) pane = named.value;
+    else if (request.pane === 'licenses') pane = 'licenses';
     if (request.new_command !== null) commandsPane?.newCommand(request.new_command);
     if (request.edit_command !== null) commandsPane?.editCommand(request.edit_command);
   }
@@ -85,7 +88,8 @@
       <button
         type="button"
         data-annotate="settings-nav-{item.value}"
-        class="rounded-md px-3 py-1.5 text-left text-sm {pane === item.value
+        class="rounded-md px-3 py-1.5 text-left text-sm {pane === item.value ||
+        (pane === 'licenses' && item.value === 'about')
           ? 'bg-zinc-700 text-zinc-50'
           : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'}"
         onclick={() => (pane = item.value)}
@@ -112,7 +116,10 @@
       <CommandsPane bind:this={commandsPane} {os} {reloadKey} {changedKey} />
     </div>
     <div class="h-full" class:hidden={pane !== 'about'}>
-      <AboutPane />
+      <AboutPane onlicenses={() => (pane = 'licenses')} />
     </div>
+    {#if pane === 'licenses'}
+      <LicensesPane onback={() => (pane = 'about')} />
+    {/if}
   </main>
 </div>

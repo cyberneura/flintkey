@@ -1172,8 +1172,16 @@ fn hide_settings(app: &AppHandle) {
     sync_activation_policy(app);
 }
 
+const MENU_LICENSES: &str = "licenses";
+
+/// Opens the settings window on Flintkey's license and the third-party notices. In the tray menu and in the app menu.
+fn licenses_menu_item<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<MenuItem<R>> {
+    MenuItem::with_id(app, MENU_LICENSES, "Third-Party Licenses", true, None::<&str>)
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let about = MenuItem::with_id(app, "about", "About Flintkey", true, None::<&str>)?;
+    let licenses = licenses_menu_item(app)?;
     let show = MenuItem::with_id(app, "show", "Show Flintkey", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings\u{2026}", true, None::<&str>)?;
     let config = MenuItem::with_id(app, "config", "Open Config Folder", true, None::<&str>)?;
@@ -1182,6 +1190,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         app,
         &[
             &about,
+            &licenses,
             &PredefinedMenuItem::separator(app)?,
             &show,
             &settings,
@@ -1194,9 +1203,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let tray = TrayIconBuilder::with_id("main")
         .tooltip("Flintkey")
         .menu(&menu)
+        // A tray's handler hears every menu event, so this also answers the app menu's item of the same id.
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_launcher(app, Focus::Take),
             "about" => show_settings(app, SettingsRequest::pane(builtin::Pane::About)),
+            MENU_LICENSES => show_settings(app, SettingsRequest::pane(builtin::Pane::Licenses)),
             "settings" => show_settings(app, SettingsRequest::default()),
             "config" => open_config_folder(app),
             "quit" => app.exit(0),
@@ -1276,7 +1287,11 @@ fn main() -> ExitCode {
         .menu(|app| {
             let menu = Menu::default(app)?;
             match menu.items()?.first().and_then(|item| item.as_submenu().cloned()) {
-                Some(app_menu) => quit::replace_menu_item(app, &app_menu)?,
+                Some(app_menu) => {
+                    // Item 0 of Menu::default's app menu is About.
+                    app_menu.insert(&licenses_menu_item(app)?, 1)?;
+                    quit::replace_menu_item(app, &app_menu)?;
+                }
                 None => eprintln!("flintkey: the default menu has no app menu; its Quit quits without asking"),
             }
             Ok(menu)
@@ -1350,6 +1365,7 @@ fn main() -> ExitCode {
             settings_ui::send_to_warnings,
             about::about_info,
             about::open_repository,
+            about::third_party_notices,
         ])
         .setup(|app| {
             // Keep the app out of the Dock and the app switcher.

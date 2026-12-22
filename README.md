@@ -186,4 +186,5 @@ registered without an error (Flintkey cannot detect the overlap). Disable the Al
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The licenses of the bundled libraries are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+MIT. See [LICENSE](LICENSE). The licenses of the bundled libraries are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt),
+also shown in the app under Settings > About > Third-Party Licenses.

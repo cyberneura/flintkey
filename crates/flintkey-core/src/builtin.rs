@@ -23,6 +23,8 @@ pub enum Pane {
     Chat,
     Send,
     About,
+    /// Flintkey's license and the third-party notices, opened from About and the menus.
+    Licenses,
 }
 
 impl Pane {
@@ -34,6 +36,7 @@ impl Pane {
             Pane::Chat => "chat",
             Pane::Send => "send",
             Pane::About => "about",
+            Pane::Licenses => "licenses",
         }
     }
 }

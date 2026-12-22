@@ -5,6 +5,8 @@
   import { api, problemsOf, type AboutInfo } from './api';
   import Problems from './Problems.svelte';
 
+  let { onlicenses }: { onlicenses: () => void } = $props();
+
   let info = $state<AboutInfo | null>(null);
   let problems = $state<string[]>([]);
 
@@ -43,5 +45,13 @@
       {info.repository.replace(/^https?:\/\//, '')}
     </button>
   {/if}
+  <button
+    type="button"
+    data-annotate="about-licenses"
+    class="text-sm text-zinc-300 underline hover:text-zinc-100"
+    onclick={onlicenses}
+  >
+    Third-Party Licenses
+  </button>
   <Problems {problems} />
 </div>

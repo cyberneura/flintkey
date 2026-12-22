@@ -98,7 +98,7 @@ Weaknesses that come from choosing Tauri:
 ### Background process
 
 - Stays resident with an icon in the menu bar on macOS and in the task tray on Windows. On macOS it does not appear in the Dock or the app switcher.
-- Tray menu: About Flintkey / Show Flintkey / Settings… / Open Config Folder / Quit Flintkey.
+- Tray menu: About Flintkey / Third-Party Licenses / Show Flintkey / Settings… / Open Config Folder / Quit Flintkey.
   On Windows, left-clicking the icon shows the window and right-clicking shows the menu.
 - On macOS, Command+Q asks before quitting (`src-tauri/src/quit.rs`). In the settings or the chat window the question
   is a sheet on that window, and Quit or a second Command+Q quits. In the launcher (a panel that hides when it loses
@@ -1324,7 +1324,8 @@ the address or the command, and optional keys (the same menus as the quick featu
 
 ### About
 
-The app's icon and name, the two lines below, a one-line description, and the repository (opened in the browser):
+The app's icon and name, the two lines below, a one-line description, the repository (opened in the browser), and
+Third-Party Licenses:
 
 ```
 Version 0.22.0
@@ -1337,6 +1338,10 @@ the script every time, development builds only when Cargo has another reason to,
 the abbreviation in the system's time zone data (`tm_zone` of `localtime_r`) on macOS and Linux. The WebView's
 `Intl` is not asked there: it only has the abbreviations its display language uses, so an English-language system in
 Tokyo would get `GMT+9`. Windows has no abbreviations, so there the WebView's name is shown.
+
+Third-Party Licenses (also in the tray menu and, on macOS, in the app menu after About) opens a page of About with
+Flintkey's own MIT license followed by `THIRD-PARTY-NOTICES.txt`. Both texts are embedded in the binary when it is
+built (`about.rs`), so they are the ones that ship with it.
 
 ### Hotkey picker
 
