@@ -235,4 +235,6 @@ export const api = {
   pickFolder: (start: string | null) => invoke<string | null>('pick_folder', { start }),
   aboutInfo: () => invoke<AboutInfo>('about_info'),
   openRepository: () => invoke<void>('open_repository'),
+  /** Flintkey's own license followed by THIRD-PARTY-NOTICES.txt, as embedded in this build. */
+  thirdPartyNotices: () => invoke<string>('third_party_notices'),
 };
