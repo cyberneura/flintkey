@@ -25,6 +25,7 @@ mod settings_ui;
 mod shell_apps;
 mod showing;
 mod translating;
+mod update;
 mod watch;
 
 use flintkey_core::Os;
@@ -1182,6 +1183,7 @@ fn licenses_menu_item<R: tauri::Runtime>(app: &AppHandle<R>) -> tauri::Result<Me
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let about = MenuItem::with_id(app, "about", "About Flintkey", true, None::<&str>)?;
     let licenses = licenses_menu_item(app)?;
+    let check_updates = update::menu_item(app)?;
     let show = MenuItem::with_id(app, "show", "Show Flintkey", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings\u{2026}", true, None::<&str>)?;
     let config = MenuItem::with_id(app, "config", "Open Config Folder", true, None::<&str>)?;
@@ -1191,6 +1193,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         &[
             &about,
             &licenses,
+            &check_updates,
             &PredefinedMenuItem::separator(app)?,
             &show,
             &settings,
@@ -1208,6 +1211,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             "show" => show_launcher(app, Focus::Take),
             "about" => show_settings(app, SettingsRequest::pane(builtin::Pane::About)),
             MENU_LICENSES => show_settings(app, SettingsRequest::pane(builtin::Pane::Licenses)),
+            update::MENU_ID => update::check(app),
             "settings" => show_settings(app, SettingsRequest::default()),
             "config" => open_config_folder(app),
             "quit" => app.exit(0),
@@ -1290,6 +1294,7 @@ fn main() -> ExitCode {
                 Some(app_menu) => {
                     // Item 0 of Menu::default's app menu is About.
                     app_menu.insert(&licenses_menu_item(app)?, 1)?;
+                    app_menu.insert(&update::menu_item(app)?, 2)?;
                     quit::replace_menu_item(app, &app_menu)?;
                 }
                 None => eprintln!("flintkey: the default menu has no app menu; its Quit quits without asking"),
@@ -1317,7 +1322,9 @@ fn main() -> ExitCode {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
+        .manage(update::Updates::default())
         .manage(agent::Agents::default())
         .invoke_handler(tauri::generate_handler![
             focus_log,

@@ -30,7 +30,8 @@ It stays in the menu bar (the system tray on Windows) and opens an input window 
 - **Mistakes are shown at once.** Problems in the settings are listed at the bottom of the launcher, and
   `flintkey-desktop check` lists them from the terminal.
 
-Settings can also be edited in the settings window. There is no plugin support yet.
+Settings can also be edited in the settings window. Check for Updates… in the menu bar icon's menu installs a new
+version from GitHub Releases (it never checks by itself). There is no plugin support yet.
 The design is in [docs/design.md](docs/design.md).
 
 ## Installing

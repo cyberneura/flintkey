@@ -26,6 +26,7 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | Settings window (general settings, launcher hotkey, quick translation, quick chat, commands, About) | Implemented (not checked on a real machine: the quick feature panes, About, and the folder picker) |
 | Plugin system, development-starter plugin | Not implemented |
 | Release builds (signed and notarized macOS dmg, Homebrew cask; unsigned Windows NSIS installer) | Implemented |
+| Check for Updates… (`tauri-plugin-updater`, signed update files and `latest.json` on each release) | Implemented (not checked on a real machine: the first update it can install is the release after the one that brought it) |
 
 Not yet confirmed on real hardware:
 
@@ -98,7 +99,8 @@ Weaknesses that come from choosing Tauri:
 ### Background process
 
 - Stays resident with an icon in the menu bar on macOS and in the task tray on Windows. On macOS it does not appear in the Dock or the app switcher.
-- Tray menu: About Flintkey / Third-Party Licenses / Show Flintkey / Settings… / Open Config Folder / Quit Flintkey.
+- Tray menu: About Flintkey / Third-Party Licenses / Check for Updates… / Show Flintkey / Settings… / Open Config Folder /
+  Quit Flintkey.
   On Windows, left-clicking the icon shows the window and right-clicking shows the menu.
 - On macOS, Command+Q asks before quitting (`src-tauri/src/quit.rs`). In the settings or the chat window the question
   is a sheet on that window, and Quit or a second Command+Q quits. In the launcher (a panel that hides when it loses
@@ -250,6 +252,32 @@ Errors are shown in a red band at the bottom of the window.
   the error is shown the next time the user shows the window.
 
 Launching is done on a separate thread. While waiting for 1Password authentication, the window stays hidden and does not block anything.
+
+## Updates
+
+Check for Updates… is in the tray menu after Third-Party Licenses, and on macOS in the app menu after About and
+Third-Party Licenses. It is the only check: Flintkey never checks by itself. `src-tauri/src/update.rs` does it all in
+Rust, so the pages have no updater permission and there is no npm dependency.
+
+1. Both menu items change to `Checking for Updates…` and are disabled (an `AtomicBool` also stops clicks queued before
+   that). The plugin reads `plugins.updater.endpoints` in `tauri.conf.json`
+   (`https://github.com/cyberneura/flintkey/releases/latest/download/latest.json`).
+2. No newer version: "Flintkey <version> is the newest version." A newer one: "Flintkey <new> is available. You have
+   <current>." with Install and Restart / Later. Nothing is downloaded without that answer.
+3. While downloading, the menu items show `Downloading Update… NN%`, then `Installing Update…`. The file is verified
+   against `plugins.updater.pubkey`; with `requireSignedVersion` the version in the signature's trusted comment must
+   match too. On macOS the app is replaced and Flintkey starts again (`AppHandle::restart()`: Flintkey opens nothing a
+   new process would have to be told about); the single-instance lock is released and a chat's agent stopped on the
+   way out. On Windows the plugin runs the NSIS installer, which starts Flintkey again, and ends the process at once;
+   a chat's agent is stopped and the tray icon removed just before. If the installer then fails to start, Flintkey
+   says so and quits (its tray icon is already gone).
+4. A failure shows "Could not update Flintkey" and the menu items come back.
+
+The dialogs are sheets on the settings window. When it is hidden, it is shown first, on About: without a parent the
+dialog would be a system alert (`CFUserNotification`) at a place unrelated to any Flintkey window. The window is looked
+at again for each dialog, because a sheet on a window closed in between could not be answered. The check gives up
+after 30 seconds and the download after 15 minutes (the plugin has no timeout of its own, and a stalled connection
+would leave the menu items disabled).
 
 ## Command line
 

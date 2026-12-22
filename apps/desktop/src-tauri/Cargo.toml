@@ -24,6 +24,8 @@ tauri = { version = "2.12", features = ["tray-icon", "image-png", "macos-private
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-global-shortcut = "2.3"
 tauri-plugin-single-instance = "2.4"
+# Check for Updates… (`update.rs`). Used from Rust only; the pages get no updater permission.
+tauri-plugin-updater = "2.14.1"
 
 # The login item on Windows and Linux. macOS writes its own (`login.rs`).
 [target.'cfg(not(target_os = "macos"))'.dependencies]

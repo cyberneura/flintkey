@@ -127,6 +127,11 @@ commands/open-wiki.yaml: line 2, column 7: type `url` needs `url`
 2 problems
 ```
 
+## Update from the menu
+
+Choose Check for Updates… in the menu bar icon's menu (the tray menu on Windows). When a new version is on GitHub
+Releases, Flintkey asks before it downloads anything, then installs it and starts again. It never checks by itself.
+
 ## Let an AI agent edit your commands
 
 The repository includes a skill that teaches AI coding agents (Claude Code, Codex, Cursor and others) how to write
