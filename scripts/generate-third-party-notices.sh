@@ -24,6 +24,58 @@ if [ ! -d "$DESKTOP/node_modules" ]; then
   exit 1
 fi
 
+# Crates whose build script compiles third-party C or assembly into the app, with the files (relative to the
+# crate's folder) that carry its licenses. A crate added to the app that does this must be added here.
+NATIVE_CRATES=(
+  # BoringSSL (Apache-2.0 / ISC) and fiat-crypto (Apache-2.0); pulled in by rustls for the updater.
+  "ring|BoringSSL and fiat-crypto (C and assembly built by ring)|LICENSE LICENSE-BoringSSL LICENSE-other-bits third_party/fiat/LICENSE"
+)
+TARGETS=(aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc)
+
+native_section() {
+  local printed=0 entry crate library files target dir file tree
+  for entry in "${NATIVE_CRATES[@]}"; do
+    IFS='|' read -r crate library files <<<"$entry"
+    # cargo tree fails on a package that is not in the lockfile at all.
+    grep -qx "name = \"${crate}\"" Cargo.lock || continue
+    dir=""
+    for target in "${TARGETS[@]}"; do
+      # cargo tree prints nothing (and still exits 0) when the target does not reach the crate; any other
+      # failure must stop the script rather than drop the crate's notices.
+      if ! tree=$(cargo tree --manifest-path "$DESKTOP/src-tauri/Cargo.toml" --locked --target "$target" \
+        -e normal -i "$crate" --prefix none 2>/dev/null); then
+        echo "Error: cargo tree failed for ${crate} on ${target}" >&2
+        return 1
+      fi
+      if [ -n "$tree" ]; then
+        dir=$(cargo metadata --manifest-path "$DESKTOP/src-tauri/Cargo.toml" --locked --format-version 1 \
+          --filter-platform "$target" |
+          node -e 'const m = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const p = m.packages.filter((p) => p.name === process.argv[1]);
+            if (p.length !== 1) throw new Error(`expected one ${process.argv[1]}, found ${p.length}`);
+            console.log(require("path").dirname(p[0].manifest_path) + " " + p[0].version);' "$crate")
+        break
+      fi
+    done
+    [ -n "$dir" ] || continue
+    if [ "$printed" -eq 0 ]; then
+      printf '%s\n# Bundled native libraries (C and assembly built by the crates above)\n%s\n\n' \
+        "$(printf '#%.0s' {1..80})" "$(printf '#%.0s' {1..80})"
+      printed=1
+    fi
+    printf '%s\nLibrary: %s\n\nUsed by:\n  %s %s\n\n' "$(printf '=%.0s' {1..80})" "$library" "$crate" "${dir##* }"
+    for file in $files; do
+      if [ ! -f "${dir% *}/$file" ]; then
+        echo "Error: ${crate} ${dir##* } has no ${file}; check its licenses again" >&2
+        return 1
+      fi
+      printf -- '--- %s ---\n' "$file"
+      sed -e 's/[[:space:]]*$//' "${dir% *}/$file"
+      printf '\n'
+    done
+  done
+}
+
 # Made next to the output so the final mv is a rename: a copy that stops halfway would leave a broken file.
 TMP=$(mktemp "${OUT}.XXXXXX")
 PROD_JSON=$(mktemp "${OUT}.prod.XXXXXX")
@@ -106,6 +158,10 @@ HEADER
   # --fail: a crate whose license cannot be identified stops the script instead of being left out.
   cargo about generate --manifest-path "$DESKTOP/src-tauri/Cargo.toml" --locked --fail \
     "$DESKTOP/src-tauri/about.hbs"
+
+  # cargo-about lists Cargo packages only. C and assembly that a crate's build script compiles into the
+  # binary come with licenses of their own, which are listed here for each such crate that ships.
+  native_section
 } > "$TMP"
 
 mv "$TMP" "$OUT"

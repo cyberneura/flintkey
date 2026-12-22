@@ -73,5 +73,12 @@
     "macOS": {
       "entitlements": "Entitlements.plist"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE0Mzg0OTJBOTAzOENCMEIKUldRTHl6aVFLa2s0RktvdGtKMjlwbDlvZlpkVVFYaEk2bGhXUDNLaEFVQjZ2Z2Y5SWkzd25KVEUK",
+      "endpoints": ["https://github.com/cyberneura/flintkey/releases/latest/download/latest.json"],
+      "requireSignedVersion": true
+    }
   }
 }

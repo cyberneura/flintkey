@@ -31,6 +31,8 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
     the core types (pure functions).
   - `src-tauri/src/about.rs`: What the About pane shows: the version and the build time that `build.rs` embeds, and
     the license texts of its Third-Party Licenses page (`LICENSE` and `THIRD-PARTY-NOTICES.txt`, embedded).
+  - `src-tauri/src/update.rs`: Check for Updates… in the tray menu and the macOS app menu (`tauri-plugin-updater`, from
+    Rust only). How it behaves is "Updates" in `docs/design.md`.
   - `src-tauri/src/login.rs`: Start at login. On macOS it writes the LaunchAgent itself (the core's `login_item.rs`
     builds the plist, with `ProcessType` `Interactive`); elsewhere `tauri-plugin-autostart` keeps the item.
   - `src/`: The launcher window's page. Key handling is in `src/lib/keys.ts`; the hint after a keyword and Enter on
@@ -79,7 +81,37 @@ Signing is fixed to Cyberneura's Developer ID, and `notarize-app.sh` checks it b
 
 Releases are made by `.github/workflows/release.yml` when `main` carries a version that has not been released (raise it in
 both `Cargo.toml` and `apps/desktop/package.json`; `scripts/read-version.sh` refuses a mismatch). After changing
-dependencies, regenerate `THIRD-PARTY-NOTICES.txt` with `scripts/generate-third-party-notices.sh`.
+dependencies, regenerate `THIRD-PARTY-NOTICES.txt` with `scripts/generate-third-party-notices.sh`. A crate whose build
+script compiles third-party C or assembly into the app goes into its `NATIVE_CRATES` (cargo-about lists only Cargo
+packages).
+
+## Updates
+
+Check for Updates… (`update.rs`, described under "Updates" in `docs/design.md`) installs the files that each release
+signs with the updater key:
+
+- Only release builds make them: `apps/desktop/src-tauri/tauri.release.conf.json` (passed with `--config` in CI) turns
+  on `bundle.createUpdaterArtifacts`. It stays out of `tauri.conf.json` because the bundler then requires
+  `TAURI_SIGNING_PRIVATE_KEY`, and local builds would fail. On macOS the update is `Flintkey.app.tar.gz`, made only
+  when `app` is in `--bundles`; on Windows it is the NSIS `setup.exe` itself.
+- The repository secrets `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` hold the key (kept in
+  1Password). The build stops when either is missing. Losing the key, or replacing it and `plugins.updater.pubkey`
+  after a release, means the installed apps can no longer be updated: they verify with the public key built into them.
+- tauri-action's own `latest.json` is off (`includeUpdaterJson: false`). The publish job downloads the draft's update
+  files and `.sig`s, and `scripts/make-latest-json.sh` verifies every signature against `plugins.updater.pubkey` (key
+  id, Ed25519 over the file, the trusted comment and its `version:`) before writing `latest.json` to the draft. A
+  private key that does not match the public key is only a warning in the build, so this is the check that stops such
+  a release. `latest.json` lists one universal macOS file (for both `darwin-aarch64` and `darwin-x86_64`) and the x64
+  Windows installer.
+- Check for Updates… reads `releases/latest`; `scripts/release-decide.sh` refuses to publish a version older than the
+  latest release, so the latest one never moves back.
+
+To try it locally, make a throwaway key (`pnpm -C apps/desktop tauri signer generate --ci -p <pw> -w <file>`), build
+the new version with `TAURI_SIGNING_PRIVATE_KEY=<file>` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD=<pw>`, `--bundles app`,
+`--config src-tauri/tauri.release.conf.json` and a `--config` that sets that key's `pubkey`; build the old one with a
+lower version, an `http://127.0.0.1:<port>/latest.json` endpoint and `dangerousInsecureTransportProtocol: true`, and
+serve a hand-written `latest.json` and the `.app.tar.gz`. Use separate configuration folders and quit the everyday
+Flintkey first (see "Checking on a real machine").
 
 ## Rules
 

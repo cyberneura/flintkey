@@ -225,13 +225,17 @@ jobs:
       matrix:
         include:
           # A universal dmg (Intel and Apple Silicon), signed with Developer ID and notarized.
+          # tauri.release.conf.json turns on the signed update files for Check for Updates…. The
+          # macOS one is Flintkey.app.tar.gz, made only when `app` is in --bundles (the updater
+          # replaces the app, not the dmg).
           - platform: macos-latest
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
-            args: --target universal-apple-darwin --bundles dmg
+            args: --target universal-apple-darwin --bundles app,dmg --config src-tauri/tauri.release.conf.json
           # An unsigned NSIS installer only, no MSI. Not yet tried on a real Windows machine.
+          # The updater downloads and runs the same setup.exe.
           - platform: windows-latest
             rust-targets: ''
-            args: --bundles nsis
+            args: --bundles nsis --config src-tauri/tauri.release.conf.json
     runs-on: ${{ matrix.platform }}
     permissions:
       contents: write
@@ -272,6 +276,27 @@ jobs:
 
       - name: Install dependencies
         run: pnpm -C apps/desktop install --frozen-lockfile
+
+      # The updater signing key (made with `tauri signer generate`; not the Apple certificate).
+      # Without it the build fails anyway, but this stops earlier with a message that names the
+      # cause. Losing the private key means no more updates can reach the installed apps (the
+      # public key is built into the app).
+      - name: Verify updater signing secrets are present
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          missing=()
+          for name in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing repository secrets: ${missing[*]}. Check for Updates needs every release signed with the updater key."
+            exit 1
+          fi
 
       # A missing secret does not fail the build; it silently skips signing or notarization and the
       # release still looks fine. Stop here instead.
@@ -351,10 +376,14 @@ jobs:
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
           tauriScript: pnpm exec tauri
           releaseId: ${{ needs.draft.outputs.release_id }}
+          # latest.json is made in the publish job (scripts/make-latest-json.sh says why).
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
 
       # macOS: with APPLE_* set, the tauri CLI signs, notarizes and staples the .app and signs the dmg.
@@ -368,6 +397,8 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: >-
           pnpm exec tauri build ${{ matrix.args }}
           --config '{"bundle":{"macOS":{"hardenedRuntime":true}}}'
@@ -414,8 +445,11 @@ jobs:
 
       # Uploaded by release id, after making sure it is still this run's draft: "Re-run failed jobs"
       # reuses the saved id, and a later run may have taken the draft over (moving its target to that
-      # run's commit) or published it since.
-      - name: Upload the dmg to the draft release
+      # run's commit) or published it since. Flintkey.app.tar.gz and its .sig are the update for
+      # Check for Updates…. The name has no version, so one restored with target/ from the cache
+      # could be uploaded if this build had not made one; the publish job refuses a signature made
+      # for another version.
+      - name: Upload the dmg and the update to the draft release
         if: matrix.platform == 'macos-latest'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -423,21 +457,34 @@ jobs:
           RELEASE_ID: ${{ needs.draft.outputs.release_id }}
           DMG: ${{ steps.dmg.outputs.dmg }}
         run: |
+          UPDATE=target/universal-apple-darwin/release/bundle/macos/Flintkey.app.tar.gz
+          for file in "$UPDATE" "$UPDATE.sig"; do
+            if [ ! -s "$file" ]; then
+              echo "::error::${file} was not made; is createUpdaterArtifacts on and the updater key set?"
+              exit 1
+            fi
+          done
           state=$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq '"\(.draft) \(.target_commitish)"')
           if [ "$state" != "true ${GITHUB_SHA}" ]; then
             echo "::error::release ${RELEASE_ID} is no longer this run's draft (draft, target: ${state}); not uploading to it."
             exit 1
           fi
-          NAME=$(basename "$DMG")
-          export NAME
-          # A re-run finds the asset of the previous attempt, and a name can be uploaded only once.
-          for id in $(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" \
-            --jq '.[] | select(.name == env.NAME) | .id'); do
-            gh api -X DELETE "repos/${GH_REPO}/releases/assets/${id}"
-            echo "Deleted the previous asset ${id} (${NAME})."
-          done
-          gh api -X POST "https://uploads.github.com/repos/${GH_REPO}/releases/${RELEASE_ID}/assets?name=${NAME}" \
-            -H "Content-Type: application/x-apple-diskimage" --input "$DMG" --jq '.browser_download_url'
+          upload() {
+            local file="$1" type="$2" id
+            NAME=$(basename "$file")
+            export NAME
+            # A re-run finds the asset of the previous attempt, and a name can be uploaded only once.
+            for id in $(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" \
+              --jq '.[] | select(.name == env.NAME) | .id'); do
+              gh api -X DELETE "repos/${GH_REPO}/releases/assets/${id}"
+              echo "Deleted the previous asset ${id} (${NAME})."
+            done
+            gh api -X POST "https://uploads.github.com/repos/${GH_REPO}/releases/${RELEASE_ID}/assets?name=${NAME}" \
+              -H "Content-Type: ${type}" --input "$file" --jq '.browser_download_url'
+          }
+          upload "$DMG" application/x-apple-diskimage
+          upload "$UPDATE" application/gzip
+          upload "$UPDATE.sig" application/octet-stream
 
   # Publishes the draft only when every build succeeded; otherwise it stays a draft. The Homebrew tap
   # (cyberneura/homebrew-tap) picks the new release up on its own schedule.
@@ -453,6 +500,74 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      # Check for Updates… reads releases/latest/download/latest.json. Attached to the draft before
+      # publishing, so the new version becomes visible to it the moment the release is published.
+      - name: Attach latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+        run: |
+          # Stop on failures inside functions called in $(...) too (bash drops -e there by default).
+          shopt -s inherit_errexit
+          VERSION=$(bash scripts/read-version.sh)
+          # A later run that took the draft over moved its target; its files are not this run's.
+          state=$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq '"\(.draft) \(.target_commitish)"')
+          if [ "$state" != "true ${GITHUB_SHA}" ]; then
+            echo "::error::release ${RELEASE_ID} is no longer this run's draft (draft, target: ${state}); not attaching latest.json."
+            exit 1
+          fi
+          gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" > "$RUNNER_TEMP/assets.json"
+
+          # Exactly one asset with the given ending plus its .sig, downloaded under the asset names
+          # (make-latest-json.sh reads <name>.sig next to the file and verifies it against the file).
+          mkdir -p "$RUNNER_TEMP/updater"
+          download() {
+            local name="$1" id
+            id=$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' "$RUNNER_TEMP/assets.json")
+            if [ -z "$id" ]; then
+              echo "::error::no asset named ${name}; was the updater key set?" >&2
+              return 1
+            fi
+            # gh api writes the body to stdout even on an HTTP error, so always stop on failure.
+            gh api -H "Accept: application/octet-stream" "repos/${GH_REPO}/releases/assets/${id}" \
+              > "$RUNNER_TEMP/updater/${name}" || return 1
+          }
+          fetch_update() {
+            local suffix="$1" names count
+            names=$(jq -r --arg s "$suffix" '.[] | select(.name | endswith($s)) | .name' "$RUNNER_TEMP/assets.json")
+            count=$(echo "$names" | grep -c . || true)
+            if [ "$count" -ne 1 ]; then
+              echo "::error::expected exactly one asset ending in ${suffix}, found ${count}: ${names}" >&2
+              return 1
+            fi
+            download "$names" || return 1
+            download "${names}.sig" || return 1
+            echo "$RUNNER_TEMP/updater/${names}"
+          }
+          mac_update=$(fetch_update ".app.tar.gz")
+          win_update=$(fetch_update "_${VERSION}_x64-setup.exe")
+
+          # Every signature is verified against plugins.updater.pubkey before writing: a private key
+          # that does not match it is only a warning in the build.
+          bash scripts/make-latest-json.sh "$VERSION" \
+            "https://github.com/${GH_REPO}/releases/download/v${VERSION}" \
+            apps/desktop/src-tauri/tauri.conf.json "$mac_update" "$win_update" > "$RUNNER_TEMP/latest.json"
+          cat "$RUNNER_TEMP/latest.json"
+
+          # Checked again right before writing: never change the files of a published release.
+          draft=$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" --jq '.draft')
+          if [ "$draft" != "true" ]; then
+            echo "::error::release ${RELEASE_ID} is no longer a draft; not attaching latest.json."
+            exit 1
+          fi
+          # A latest.json left by an earlier attempt of this run is replaced.
+          for id in $(jq -r '.[] | select(.name == "latest.json") | .id' "$RUNNER_TEMP/assets.json"); do
+            gh api -X DELETE "repos/${GH_REPO}/releases/assets/${id}"
+          done
+          gh api -X POST "https://uploads.github.com/repos/${GH_REPO}/releases/${RELEASE_ID}/assets?name=latest.json" \
+            -H "Content-Type: application/json" --input "$RUNNER_TEMP/latest.json" --jq '.browser_download_url'
 
       # Decided again right before publishing (see scripts/release-decide.sh). --tag is sent with
       # --target for the same reason as in the draft job.
