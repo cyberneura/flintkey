@@ -195,6 +195,7 @@ terminal:
 | `quick_chat.model` | `claude-sonnet-5-5` / `gpt-6.2-sol` / `system` (by provider) | The CLI's model name; not empty |
 | `quick_chat.directory` | `chat` in Flintkey's state folder | Where the agent runs: an absolute path or `~/…`; must already exist. Not used by `fm` |
 | `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks. Not used by `fm` |
+| `quick_chat.sandbox` | `true` | `false` runs Claude Code's shell commands outside its sandbox, with the user's own permissions. Commands other than reading ones still ask in the chat window first, except, with `inherit: true`, those the user's own permission rules allow. Only used by `claude`; Codex always stays in its read-only sandbox |
 | `send_to` | Search Google, Send to ChatGPT, Send to Claude, Send to Spotlight | A list of where the typed text can be sent. The launcher offers them when nothing matches what is typed. `send_to: []` offers nothing; writing the key replaces the defaults, so repeat the ones to keep |
 | `send_to[].title` | none: required | The row's title |
 | `send_to[].url` | | A web address with `{query}` where the text goes (percent-encoded) |
@@ -206,9 +207,9 @@ Every key is optional; `quick_translate` (quick translation, off when absent) ne
 translates with Claude Code. `quick_chat` is off when absent; `quick_chat: {}` turns it on with the defaults. The settings window edits both
 sections too; turning one off there removes the section and its values from the file. Leave `inherit` off unless the
 user asks for it: with `inherit: true` the agent can use the user's MCP servers and hooks, which run outside its
-sandbox. With it off, Claude Code runs in its `default` permission mode: it reads files and runs some read-only
+sandbox. Leave `sandbox` on unless the user asks to turn it off. With `inherit` off, Claude Code runs in its `default` permission mode: it reads files and runs some read-only
 commands without asking, asks in the chat window before editing files or running other commands, and its shell
-commands run in the OS sandbox; Codex can only answer (no commands, no file reads). Never write an API key into the file: ask the user for their 1Password reference. An unknown key is an
+commands run in the OS sandbox unless `sandbox: false`; Codex can only answer (no commands, no file reads). Never write an API key into the file: ask the user for their 1Password reference. An unknown key is an
 error. While `settings.yaml` is invalid the running app keeps the last
 settings it could read.
 

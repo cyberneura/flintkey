@@ -105,6 +105,14 @@
             >your CLI settings</span
           >
         {/if}
+        {#if chat.provider === 'claude' && !chat.sandbox}
+          <span
+            class="rounded bg-amber-500/20 px-1.5 text-xs text-amber-300"
+            data-annotate="chat-no-sandbox"
+            use:tooltip={'quick_chat.sandbox is off: shell commands run outside the sandbox with your permissions'}
+            >no sandbox</span
+          >
+        {/if}
       </div>
       <!-- fm only answers with text: it runs in no folder of the user's. -->
       {#if chat.provider !== 'fm'}

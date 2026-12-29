@@ -44,7 +44,7 @@ function setup(failing: Partial<Record<Command, string>> = {}) {
       return { highestId: 10, generation: 2 + resets };
     },
     start: async (id, generation) => {
-      const started = rust.settings ?? { provider: chat.provider, model: chat.model, inherit: chat.inherit };
+      const started = rust.settings ?? { provider: chat.provider, model: chat.model, inherit: chat.inherit, sandbox: chat.sandbox };
       calls.push({ command: 'start', id, agent: started.provider, model: started.model, inherit: started.inherit });
       generations.push(generation);
       await pass('start');
@@ -78,6 +78,7 @@ function session(provider: Provider, text: string | null = null, extra: Partial<
     provider,
     model: { claude: 'claude-sonnet-5-5', codex: 'gpt-6.2-sol', fm: 'system' }[provider],
     inherit: false,
+    sandbox: true,
     directory: '/home/me/notes',
     ...extra,
   };
@@ -221,6 +222,19 @@ describe('Chat with Claude Code', () => {
     expect(of('start').map((call) => call.inherit)).toEqual([false, true]);
   });
 
+  it('shows whether Claude Code was started without its sandbox, as Rust reports it', async () => {
+    // Arrange: the page was shown the sandbox on, and the settings turned it off before the start.
+    const { chat, rust } = setup();
+    rust.settings = { provider: 'claude', model: 'claude-sonnet-5-5', inherit: false, sandbox: false };
+
+    // Act
+    await chat.begin(session('claude', null));
+    await settle();
+
+    // Assert
+    expect(chat.sandbox).toBe(false);
+  });
+
   it('reports the exit of the process and stops accepting messages', async () => {
     const { chat } = setup();
     await chat.begin(session('claude'));
@@ -304,7 +318,7 @@ describe('Chat lifecycle', () => {
   it('reads the output with the protocol of what Rust started, not what the page was shown', async () => {
     // Arrange: the settings changed to Codex after the window fetched them.
     const { chat, of, rust } = setup();
-    rust.settings = { provider: 'codex', model: 'gpt-6.2-sol', inherit: false };
+    rust.settings = { provider: 'codex', model: 'gpt-6.2-sol', inherit: false, sandbox: true };
 
     // Act
     await chat.begin(session('claude', 'Hello'));

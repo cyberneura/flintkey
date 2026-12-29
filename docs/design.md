@@ -596,6 +596,7 @@ send_to:
 | `quick_chat.model` | `claude-sonnet-5-5` (claude) / `gpt-6.2-sol` (codex) / `system` (fm) | The model, as the CLI names it; not empty |
 | `quick_chat.directory` | `chat` in the state folder | The folder the agent runs in: an absolute path or one starting with `~`. Must exist (the default folder is made on first use). Not used by `fm` |
 | `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks (see [Quick chat](#quick-chat)). Not used by `fm` |
+| `quick_chat.sandbox` | `true` | `false` runs Claude Code's shell commands outside its sandbox (see [Quick chat](#quick-chat)). Only used by `claude` |
 | `send_to` | four destinations (see [Send to](#send-to)) | Where the typed text can be sent, in the order offered. `send_to: []` offers nothing |
 | `send_to[].title` | required | The row's title |
 | `send_to[].url` / `run` / `spotlight` | exactly one | `url`: a web address with `{query}`. `run`: a shell command with `{query}`. `spotlight: true`: Spotlight's results (macOS) |
@@ -1072,6 +1073,21 @@ model on the Mac, fm (`fm respond`, Apple Foundation Models)
     (as an absolute path) after the login shell's startup files, so `check` reads the folder the guide names.
     The folder is also in the sandbox's write scope then: with `inherit: true`, a Bash command the user's own
     permission rules allow can change the configuration without asking, as it can change the chat folder.
+  - The one exception the user can choose: `quick_chat.sandbox: false` (the sandbox switch in the settings window's
+    Quick chat pane; on by default) starts Claude Code with `sandbox.enabled: false` in `--settings`, so its shell
+    commands run outside the sandbox with the user's own permissions. Written explicitly, it also overrides a sandbox
+    the user's own settings turn on with `inherit: true`. Everything else stays: the `default` permission mode, the
+    prompts in the window (commands other than reading ones still ask before they run), `inherit` as set. With
+    `inherit: true` the user's own permission rules apply as well, so a command they allow runs outside the sandbox
+    without asking. The page cannot turn it off: `settings_save` and `settings_save_source` refuse a call that does
+    not come from the settings window (every window can call the app's own commands), and `agent_start` reads the
+    key from `settings.yaml`. The calls that write, delete or run command files (`command_save`,
+    `command_save_source`, `command_set_enabled`, `command_delete`, `command_try`) are refused the same way, since a
+    command's script runs outside any sandbox. The chat page still answers the agent's permission requests (Allow /
+    Deny), as it always has. The
+    chat window shows `no sandbox` in its header while it is off. It does not apply to Codex, which stays in its
+    read-only sandbox with approval `never` (without the sandbox that would run every command without asking), nor
+    to fm. Claude Code is still refused on Windows.
   - Codex runs in its `read-only` sandbox with approval `never`: with `on-request`, a command approved in the window
     would run outside the sandbox.
   - With `inherit: false` (the default), neither loads the user's own CLI settings, since some of what they hold runs
@@ -1313,8 +1329,8 @@ it inline before any stylesheet loads.
 
 A pane for each quick feature (and one for `send_to`, see below): a switch, and under it the keys of `quick_translate` (the keys held with Enter,
 languages, what to translate with, and, as that needs them, the model, the source of the API key or the script's
-command) or `quick_chat` (the keys held with Enter, AI, model, folder and
-`inherit`).
+command) or `quick_chat` (the keys held with Enter, AI, model, folder,
+`inherit` and, for Claude Code, `sandbox`).
 
 - The keys held with Enter are chosen with one menu per modifier key: not held, either side, left or right. A line
   under them shows how the launcher will write the combination (`left ⌥ ⇧↵`). A warning appears while the two quick
@@ -1323,6 +1339,8 @@ command) or `quick_chat` (the keys held with Enter, AI, model, folder and
   folder in the field when it exists. A folder in the home directory is written from `~` with `/` between folders
   on every OS (`~/notes/work`), so the file works on another machine. The working folder of a script or terminal command has the same button.
 - With fm chosen, the folder and `inherit` are not shown (fm has no use for them); their values are kept.
+- The sandbox switch (`quick_chat.sandbox`) is shown only with Claude Code chosen; its value is kept for the others.
+  While it is off a warning says that shell commands run outside the sandbox.
 
 - These panes and General all edit `settings.yaml`, so they share one form and one Save
   (`apps/desktop/src/settings/state.svelte.ts`): Save on any of them saves what all of them changed, and Revert

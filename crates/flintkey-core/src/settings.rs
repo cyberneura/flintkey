@@ -100,6 +100,7 @@ struct RawQuickChat {
     model: Option<Spanned<String>>,
     directory: Option<Spanned<String>>,
     inherit: Option<bool>,
+    sandbox: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -424,6 +425,7 @@ fn quick_chat(
         model,
         directory,
         inherit: section.inherit.unwrap_or(false),
+        sandbox: section.sandbox.unwrap_or(true),
     })
 }
 
@@ -711,6 +713,7 @@ mod tests {
                 model: "claude-sonnet-5-5".into(),
                 directory: None,
                 inherit: false,
+                sandbox: true,
             })
         );
     }
@@ -718,7 +721,7 @@ mod tests {
     #[test]
     fn every_quick_chat_key_is_read() {
         // Arrange
-        let source = "quick_chat:\n  modifier: ctrl\n  provider: codex\n  model: gpt-custom\n  directory: ~/notes\n  inherit: true\n";
+        let source = "quick_chat:\n  modifier: ctrl\n  provider: codex\n  model: gpt-custom\n  directory: ~/notes\n  inherit: true\n  sandbox: false\n";
 
         // Act
         let found = parse_settings(source).unwrap().quick_chat.unwrap();
@@ -732,6 +735,7 @@ mod tests {
                 model: "gpt-custom".into(),
                 directory: Some("~/notes".into()),
                 inherit: true,
+                sandbox: false,
             }
         );
     }

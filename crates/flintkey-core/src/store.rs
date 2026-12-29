@@ -746,6 +746,7 @@ mod tests {
                 model: "gpt-6.2-sol".into(),
                 directory: Some("~/notes".into()),
                 inherit: false,
+                sandbox: true,
             }),
             ..Settings::default()
         };
@@ -759,7 +760,7 @@ mod tests {
         assert_eq!((created, edited), (Saved::Created, Saved::Edited));
         let source = store.read_settings_source().unwrap();
         assert!(
-            source.contains("quick_chat:\n  modifier: meta\n  provider: codex\n  model: gpt-6.2-sol\n  directory: ~/notes\n  inherit: false\n"),
+            source.contains("quick_chat:\n  modifier: meta\n  provider: codex\n  model: gpt-6.2-sol\n  directory: ~/notes\n  inherit: false\n  sandbox: true\n"),
             "{source}"
         );
         assert_eq!(store.load_settings().unwrap(), Ok(settings));
@@ -776,6 +777,34 @@ quick_chat:
   provider: codex   # the other one is not installed here
   directory: ~/notes
 ";
+
+    #[test]
+    fn turning_the_chat_sandbox_off_and_on_edits_only_that_key() {
+        // Arrange: a hand-written file without `sandbox` (on, as when it is not written).
+        let (_dir, store) = store();
+        std::fs::write(store.root.join(SETTINGS_FILE), HAND_WRITTEN_SETTINGS).unwrap();
+        let mut settings = store.load_settings().unwrap().unwrap();
+        assert!(settings.quick_chat.as_ref().unwrap().sandbox);
+
+        // Act
+        settings.quick_chat.as_mut().unwrap().sandbox = false;
+        let off = store.save_settings(&settings).unwrap();
+        let off_source = store.read_settings_source().unwrap();
+        settings.quick_chat.as_mut().unwrap().sandbox = true;
+        let on = store.save_settings(&settings).unwrap();
+        let on_source = store.read_settings_source().unwrap();
+
+        // Assert
+        assert_eq!((off, on), (Saved::Edited, Saved::Edited));
+        assert!(off_source.contains("sandbox: false"), "{off_source}");
+        assert!(off_source.contains("# chat with the agent in my notes"), "{off_source}");
+        assert!(
+            off_source.contains("provider: codex   # the other one is not installed here"),
+            "{off_source}"
+        );
+        assert!(!on_source.contains("sandbox: false"), "{on_source}");
+        assert_eq!(store.load_settings().unwrap(), Ok(settings));
+    }
 
     #[test]
     fn turning_a_quick_section_on_adds_it_and_keeps_the_rest_of_the_file() {

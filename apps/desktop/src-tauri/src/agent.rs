@@ -12,11 +12,12 @@
 //! - Claude Code runs with its sandbox on (it refuses to start without it), with no retry outside it, in the `default`
 //!   permission mode (`--permission-mode default` with `--permission-prompt-tool stdio`): it reads files and runs some
 //!   read-only commands without asking; edits and other commands ask in the window; shell commands run sandboxed.
-//!   Not on Windows, where the sandbox is not available.
+//!   Not on Windows, where the sandbox is not available. The user can turn the sandbox off in the settings window
+//!   (`quick_chat.sandbox: false`); the permission mode and the prompts in the window stay.
 //! - Codex runs in its `read-only` sandbox with approval `never`, and with the `CODEX_HOME` whose config was read.
 //! - Unless `quick_chat.inherit` is on, neither loads the user's own CLI settings: those can run things outside the
 //!   sandbox (MCP tools, hooks, Claude Code's `sandbox.excludedCommands`, Codex's `~/.codex/rules`).
-//! - The CLI, model and `inherit` come from the settings, never from the page, and every line the page writes is
+//! - The CLI, model, `inherit` and `sandbox` come from the settings, never from the page, and every line the page writes is
 //!   checked (`checked_line`).
 //! - The agent leads its own process group on Unix; stopping it stops what it started.
 //!
@@ -62,19 +63,26 @@ const EVENT_CHUNK: &str = "agent_chunk";
 const EVENT_STDERR: &str = "agent_stderr";
 const EVENT_EXIT: &str = "agent_exit";
 
-/// Settings passed to Claude Code. Bash runs only inside the sandbox, and Claude Code refuses to start when the
-/// sandbox is unavailable. Nothing may be retried outside it, and even sandboxed commands other than reading ones
-/// ask for permission in the window.
-fn claude_settings() -> String {
-    serde_json::json!({
-        "sandbox": {
+/// Settings passed to Claude Code. With `sandbox` (the default), Bash runs only inside the sandbox, and Claude Code
+/// refuses to start when the sandbox is unavailable. Nothing may be retried outside it, and even sandboxed commands
+/// other than reading ones ask for permission in the window.
+///
+/// Without it (`quick_chat.sandbox: false`, which the user turns off in the settings window), the sandbox is turned
+/// off explicitly, so a sandbox the user's own settings turn on (with `inherit`) does not apply either: what the chat
+/// shows is what runs. The permission mode stays `default` ([`claude_arguments`]), so commands other than reading ones
+/// still ask in the window before they run.
+fn claude_settings(sandbox: bool) -> String {
+    let sandbox = if sandbox {
+        serde_json::json!({
             "enabled": true,
             "failIfUnavailable": true,
             "allowUnsandboxedCommands": false,
             "autoAllowBashIfSandboxed": false,
-        },
-    })
-    .to_string()
+        })
+    } else {
+        serde_json::json!({ "enabled": false })
+    };
+    serde_json::json!({ "sandbox": sandbox }).to_string()
 }
 
 struct Process {
@@ -604,8 +612,8 @@ fn for_each_line(reader: impl Read, mut on_line: impl FnMut(String)) {
 /// `config_dir` (Flintkey's configuration folder) is added to the folders Claude Code works in, and `instructions`
 /// (see [`crate::chat_guide`]) to its system prompt, so it can answer about the user's setup and add commands. Writing
 /// there still asks in the window.
-fn claude_arguments(model: &str, inherit: bool, config_dir: &Path, instructions: &str) -> Vec<String> {
-    let settings = claude_settings();
+fn claude_arguments(model: &str, inherit: bool, sandbox: bool, config_dir: &Path, instructions: &str) -> Vec<String> {
+    let settings = claude_settings(sandbox);
     let mut arguments: Vec<String> = [
         "claude",
         "-p",
@@ -1212,6 +1220,9 @@ pub struct Started {
     provider: Provider,
     model: String,
     inherit: bool,
+    /// False only for Claude Code started without its sandbox (`quick_chat.sandbox: false`). Codex is always in its
+    /// read-only sandbox, and fm runs nothing.
+    sandbox: bool,
 }
 
 /// `quick_chat` as the settings say now.
@@ -1242,6 +1253,7 @@ pub async fn agent_start(app: AppHandle, id: u32, generation: u64) -> Result<Sta
             model,
             // fm has no settings of the user's to load.
             inherit: false,
+            sandbox: true,
         });
     }
     let cwd = working_directory(chat.directory.as_deref(), &state.home, &state.state_dir)?;
@@ -1265,7 +1277,7 @@ pub async fn agent_start(app: AppHandle, id: u32, generation: u64) -> Result<Sta
         Provider::Claude => {
             let instructions = crate::chat_guide::instructions(&machine, crate::chat_guide::Access::ReadWrite);
             (
-                claude_arguments(&model, chat.inherit, &config_dir, &instructions),
+                claude_arguments(&model, chat.inherit, chat.sandbox, &config_dir, &instructions),
                 vec![config_var],
                 Policy::Claude,
             )
@@ -1297,6 +1309,7 @@ pub async fn agent_start(app: AppHandle, id: u32, generation: u64) -> Result<Sta
         provider: chat.provider,
         model,
         inherit: chat.inherit,
+        sandbox: chat.provider != Provider::Claude || chat.sandbox,
     })
 }
 
@@ -1347,8 +1360,8 @@ mod tests {
     #[test]
     fn claude_runs_sandboxed_and_asks_for_permissions() {
         // Arrange / Act
-        let arguments = claude_arguments("claude-sonnet-5-5", false, Path::new("/config"), "guide");
-        let default_model = claude_arguments("", false, Path::new("/config"), "guide");
+        let arguments = claude_arguments("claude-sonnet-5-5", false, true, Path::new("/config"), "guide");
+        let default_model = claude_arguments("", false, true, Path::new("/config"), "guide");
 
         // Assert
         let settings = arguments
@@ -1380,11 +1393,38 @@ mod tests {
     }
 
     #[test]
+    fn claude_without_the_sandbox_turns_it_off_and_still_asks_for_permissions() {
+        // Arrange / Act: also with the user's own settings, which may turn the sandbox on.
+        for inherit in [false, true] {
+            let arguments = claude_arguments("", inherit, false, Path::new("/config"), "guide");
+
+            // Assert
+            let settings = arguments
+                .windows(2)
+                .find(|pair| pair[0] == "--settings")
+                .map(|pair| serde_json::from_str::<serde_json::Value>(&pair[1]).expect("settings are JSON"))
+                .expect("settings are passed");
+            assert_eq!(settings, serde_json::json!({ "sandbox": { "enabled": false } }));
+            assert!(
+                arguments
+                    .windows(2)
+                    .any(|pair| pair == ["--permission-mode", "default"])
+            );
+            assert!(
+                arguments
+                    .windows(2)
+                    .any(|pair| pair == ["--permission-prompt-tool", "stdio"])
+            );
+            assert!(!arguments.iter().any(|argument| argument.contains("dangerously")));
+        }
+    }
+
+    #[test]
     fn claude_reads_the_users_settings_and_mcp_servers_only_when_asked_to() {
         let has = |arguments: &[String], flag: &str| arguments.iter().any(|argument| argument == flag);
 
-        let isolated = claude_arguments("", false, Path::new("/config"), "guide");
-        let inherited = claude_arguments("", true, Path::new("/config"), "guide");
+        let isolated = claude_arguments("", false, true, Path::new("/config"), "guide");
+        let inherited = claude_arguments("", true, true, Path::new("/config"), "guide");
 
         assert!(isolated.windows(2).any(|pair| pair == ["--setting-sources", ""]));
         assert!(has(&isolated, "--strict-mcp-config"));
@@ -1396,7 +1436,7 @@ mod tests {
     #[test]
     fn claude_gets_the_flintkey_guide_and_the_configuration_folder() {
         // Arrange / Act
-        let arguments = claude_arguments("", false, Path::new("/home/me/.config/flintkey"), "the guide");
+        let arguments = claude_arguments("", false, true, Path::new("/home/me/.config/flintkey"), "the guide");
 
         // Assert
         assert!(

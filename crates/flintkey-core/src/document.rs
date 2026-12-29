@@ -214,6 +214,7 @@ fn settings_fields(settings: &Settings) -> Fields {
             fields.push(("directory", Node::Text(directory.clone())));
         }
         fields.push(("inherit", Node::Flag(chat.inherit)));
+        fields.push(("sandbox", Node::Flag(chat.sandbox)));
         out.push(("quick_chat", Node::Table(fields)));
     }
     // Only when changed, so files written before this key existed do not gain it when another key is saved.

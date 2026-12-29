@@ -132,6 +132,28 @@
               </p>
             {/if}
           </div>
+
+          {#if chat.provider === 'claude'}
+            <div class="flex flex-col gap-1">
+              <label class="flex items-center gap-2 text-sm text-zinc-300">
+                <input type="checkbox" data-annotate="chat-sandbox" bind:checked={chat.sandbox} />
+                Run Claude Code's shell commands in its sandbox
+              </label>
+              {#if chat.sandbox}
+                <span class={hint}>
+                  Shell commands run inside Claude Code's sandbox, and the chat does not start where the sandbox is
+                  unavailable.
+                </span>
+              {:else}
+                <p class="text-xs text-amber-300">
+                  Shell commands run outside the sandbox, with your own permissions. Commands other than reading ones
+                  still ask in the chat window before they run{chat.inherit
+                    ? ', except those your own Claude Code permission rules allow'
+                    : ''}. Applies to the next chat.
+                </p>
+              {/if}
+            </div>
+          {/if}
         {/if}
       {/if}
     {/if}

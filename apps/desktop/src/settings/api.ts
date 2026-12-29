@@ -25,6 +25,8 @@ export interface QuickChatForm {
   /** Empty means the default folder. */
   directory: string;
   inherit: boolean;
+  /** Claude Code only: whether its shell commands run in its sandbox. */
+  sandbox: boolean;
 }
 
 /** One destination of `send_to`. The address and the command are both kept; only the chosen kind's is saved. */
@@ -109,7 +111,7 @@ export const emptySettings = (): SettingsForm => ({
     api_key: '',
     run: '',
   },
-  quick_chat: { enabled: false, modifier: 'meta', provider: 'claude', model: '', directory: '', inherit: false },
+  quick_chat: { enabled: false, modifier: 'meta', provider: 'claude', model: '', directory: '', inherit: false, sandbox: true },
   send_to: [],
 });
 

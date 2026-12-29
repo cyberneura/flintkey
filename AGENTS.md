@@ -51,6 +51,8 @@ A keyboard launcher. The specification is `docs/design.md`; the overview is `REA
     `$ai-chat/<name>.ts`. After cloning run `git submodule update --init`; without it the page does not build.
     To change the engine, change it in its repository and push, then move the submodule here. The isolation of
     the agent (sandbox, permission mode, `inherit`) is described in "Quick chat" in `docs/design.md`; do not loosen it.
+    The only exception is the user's own `quick_chat.sandbox: false` (Claude Code, settings window only); keep it
+    read from `settings.yaml` in Rust, never from the page.
     What Claude Code and Codex are told before the first message (the Flintkey guide, with `skills/flintkey/SKILL.md`
     built in) is `src-tauri/src/chat_guide.rs`.
 - `skills/flintkey/SKILL.md`: The skill for AI coding agents that edit the configuration files. Distributed with

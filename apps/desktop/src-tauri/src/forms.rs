@@ -107,6 +107,7 @@ pub struct QuickChatForm {
     /// Empty means the default folder.
     pub directory: String,
     pub inherit: bool,
+    pub sandbox: bool,
 }
 
 // Someone can type the key itself where its source belongs. The save refuses it; this keeps it out of any output
@@ -150,6 +151,7 @@ impl Default for QuickChatForm {
             model: Provider::Claude.default_model().to_string(),
             directory: String::new(),
             inherit: false,
+            sandbox: true,
         }
     }
 }
@@ -258,6 +260,7 @@ impl QuickChatForm {
                 model: settings.model.clone(),
                 directory: settings.directory.clone().unwrap_or_default(),
                 inherit: settings.inherit,
+                sandbox: settings.sandbox,
             },
         }
     }
@@ -284,6 +287,7 @@ impl QuickChatForm {
             model: model?,
             directory: anchored.then(|| Some(directory.to_string()).filter(|directory| !directory.is_empty()))?,
             inherit: self.inherit,
+            sandbox: self.sandbox,
         })
     }
 }
@@ -739,6 +743,7 @@ mod tests {
                 model: String::new(),
                 directory: "notes".into(),
                 inherit: true,
+                sandbox: true,
             },
             ..plain_form()
         };
@@ -797,6 +802,7 @@ mod tests {
                 model: "claude-sonnet-5-5".into(),
                 directory: Some("~/notes".into()),
                 inherit: false,
+                sandbox: true,
             })
         );
         assert_eq!(default_folder.quick_chat.unwrap().directory, None);
@@ -822,6 +828,7 @@ mod tests {
                 model: String::new(),
                 directory: "notes".into(),
                 inherit: false,
+                sandbox: true,
             },
             ..plain_form()
         };
