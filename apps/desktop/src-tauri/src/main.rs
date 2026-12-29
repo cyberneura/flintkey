@@ -53,7 +53,7 @@ use tauri::{
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const LAUNCHER: &str = "launcher";
-const SETTINGS: &str = "settings";
+pub(crate) const SETTINGS: &str = "settings";
 const CHAT: &str = agent::CHAT;
 /// Same as the window size in `tauri.conf.json` (logical size).
 const WINDOW_SIZE: (f64, f64) = (720.0, 480.0);
@@ -565,6 +565,8 @@ struct ChatSession {
     provider: flintkey_core::chat::Provider,
     model: String,
     inherit: bool,
+    /// Whether Claude Code runs its commands in its sandbox (`quick_chat.sandbox`).
+    sandbox: bool,
     /// The folder the agent runs in, for showing (`~` expanded).
     directory: String,
 }
@@ -586,6 +588,7 @@ fn chat_session(state: State<'_, AppState>) -> Result<ChatSession, String> {
         provider: chat.provider,
         model: chat.model,
         inherit: chat.inherit,
+        sandbox: chat.sandbox,
         directory: directory.display().to_string(),
     })
 }

@@ -38,6 +38,7 @@ function loadedForm(): SettingsForm {
       model: 'claude-default',
       directory: '',
       inherit: false,
+      sandbox: true,
     },
   };
 }

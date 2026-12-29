@@ -26,6 +26,8 @@ export interface ChatSession {
   provider: Provider;
   model: string;
   inherit: boolean;
+  /** Whether Claude Code runs its commands in its sandbox (`quick_chat.sandbox`). */
+  sandbox: boolean;
   /** The folder the agent runs in. */
   directory: string;
 }
@@ -35,6 +37,8 @@ export interface Started {
   provider: Provider;
   model: string;
   inherit: boolean;
+  /** False only for Claude Code started without its sandbox. */
+  sandbox: boolean;
 }
 
 /** The Rust `agent_*` commands. Replaced in tests. */
@@ -65,6 +69,11 @@ export class Chat {
    * run outside the sandbox.
    */
   inherit = $state(false);
+  /**
+   * Whether Claude Code runs its commands in its sandbox. Only shown; the page cannot change it: Rust reads it from
+   * the settings when it starts the CLI. Codex is always in its read-only sandbox.
+   */
+  sandbox = $state(true);
   /** The folder the agent runs in. */
   cwd = $state('');
   items = $state<Item[]>([]);
@@ -134,6 +143,7 @@ export class Chat {
     this.provider = session.provider;
     this.model = session.model;
     this.inherit = session.inherit;
+    this.sandbox = session.sandbox;
     this.cwd = session.directory;
     this.items = [];
     this.usage = '';
@@ -416,6 +426,7 @@ export class Chat {
       this.provider = started.provider;
       this.model = started.model;
       this.inherit = started.inherit;
+      this.sandbox = started.sandbox;
       if (started.provider === 'fm') {
         const fm = createFmProtocol(host, {
           respond: async (prompt) => {

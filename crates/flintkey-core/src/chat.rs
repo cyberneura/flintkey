@@ -86,6 +86,10 @@ pub struct QuickChat {
     /// Whether the CLI may load the user's own settings, skills, MCP servers and hooks. Off by default: those run
     /// outside the sandbox the chat starts the CLI in.
     pub inherit: bool,
+    /// Whether Claude Code runs its shell commands inside its sandbox (on by default). Off, commands run with the
+    /// user's own permissions, still asking in the window first. Codex is always started in its read-only sandbox, and
+    /// fm runs nothing, so neither uses it.
+    pub sandbox: bool,
 }
 
 /// Whether a written `directory` says where it is without depending on the app's current folder: `~`, `~/…`, or an

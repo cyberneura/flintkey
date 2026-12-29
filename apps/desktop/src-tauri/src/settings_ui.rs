@@ -175,13 +175,28 @@ fn settings_path(state: &AppState) -> std::path::PathBuf {
     state.session.lock().unwrap().config_dir().join("settings.yaml")
 }
 
+/// Refuses a change to the configuration (`settings.yaml`, command files) or a run of a command that does not come
+/// from the settings window. `quick_chat` holds what contains the chat's agent (`inherit`, `sandbox`), a command file
+/// runs a script outside any sandbox, and the chat window shows what the agent writes: whatever runs in that page
+/// must not be able to loosen the one or write and run the other. Tauri lets every window call the app's own
+/// commands, so the check is here.
+fn require_settings_window(label: &str) -> Result<(), Problems> {
+    if label == crate::SETTINGS {
+        Ok(())
+    } else {
+        Err(vec!["this can only be done from the settings window".into()])
+    }
+}
+
 #[tauri::command]
 pub fn settings_save(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     form: SettingsForm,
     base: String,
 ) -> Result<SettingsPage, Problems> {
+    require_settings_window(window.label())?;
     let settings = form.to_settings()?;
     check_launcher_hotkey(&settings)?;
     let current = read_if_exists(&settings_path(&state))?;
@@ -205,10 +220,12 @@ pub fn settings_save(
 #[tauri::command]
 pub fn settings_save_source(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     source: String,
     base: String,
 ) -> Result<SettingsPage, Problems> {
+    require_settings_window(window.label())?;
     let current = read_if_exists(&settings_path(&state))?;
     refuse_changed(Some(current.as_deref().unwrap_or("")), Some(&base), "settings.yaml")?;
     let parsed = settings::parse_settings(&source)
@@ -467,11 +484,13 @@ fn check_before_saving(state: &AppState, id: &str, base: Option<&str>, command: 
 #[tauri::command]
 pub fn command_save(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     id: String,
     form: CommandForm,
     base: Option<String>,
 ) -> Result<CommandPage, Problems> {
+    require_settings_window(window.label())?;
     let command = form.to_command().map_err(|problem| vec![problem])?;
     check_before_saving(&state, &id, base.as_deref(), &command)?;
     {
@@ -485,11 +504,13 @@ pub fn command_save(
 #[tauri::command]
 pub fn command_save_source(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     id: String,
     source: String,
     base: Option<String>,
 ) -> Result<CommandPage, Problems> {
+    require_settings_window(window.label())?;
     let command =
         parse_command(&source).map_err(|found| found.iter().map(ToString::to_string).collect::<Problems>())?;
     check_before_saving(&state, &id, base.as_deref(), &command)?;
@@ -505,10 +526,12 @@ pub fn command_save_source(
 #[tauri::command]
 pub fn command_set_enabled(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     id: String,
     enabled: bool,
 ) -> Result<(), Problems> {
+    require_settings_window(window.label())?;
     {
         let session = state.session.lock().unwrap();
         let store = session.store();
@@ -523,7 +546,13 @@ pub fn command_set_enabled(
 }
 
 #[tauri::command]
-pub fn command_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), Problems> {
+pub fn command_delete(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), Problems> {
+    require_settings_window(window.label())?;
     {
         let session = state.session.lock().unwrap();
         session.store().delete_command(&id).map_err(problems)?;
@@ -535,7 +564,13 @@ pub fn command_delete(app: AppHandle, state: State<'_, AppState>, id: String) ->
 /// Runs the saved command once, without recording a use. A failure to plan is returned; a failure to start
 /// arrives later as [`EVENT_TRY_FAILED`].
 #[tauri::command]
-pub fn command_try(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), Problems> {
+pub fn command_try(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), Problems> {
+    require_settings_window(window.label())?;
     let plan = {
         let session = state.session.lock().unwrap();
         let source = session.store().read_command_source(&id).map_err(problems)?;
@@ -672,6 +707,14 @@ pub fn settings_request(state: State<'_, AppState>) -> crate::SettingsRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_settings_window_changes_the_configuration() {
+        assert!(require_settings_window(crate::SETTINGS).is_ok());
+        for other in [crate::agent::CHAT, "launcher", ""] {
+            assert!(require_settings_window(other).is_err(), "{other} was allowed to save");
+        }
+    }
 
     #[test]
     fn the_form_shows_the_text_it_is_sent_with_not_an_earlier_reading() {
