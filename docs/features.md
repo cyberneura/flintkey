@@ -81,6 +81,9 @@ Flintkey learns what you choose, so the commands you use often move up.
 
 Type a calculation (`2^10`, `sqrt(2)*3`, `sin(pi/4)`) and the answer is in the first row. Enter copies it.
 
+Units convert the same way: `10 in to cm`, `72 F to C`, `5 km in mi`, `1 GiB to MB`. Lengths, weights, temperatures,
+volumes, areas, speeds, data sizes and times work, without a network connection.
+
 ## Send what you typed to Google, ChatGPT or Claude
 
 ![When nothing matches "how to center a div", the list offers Search Google, Send to ChatGPT, Send to Claude and Send to Spotlight](images/send-to.png)
