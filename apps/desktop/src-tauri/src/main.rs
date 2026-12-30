@@ -289,10 +289,10 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
     }
 }
 
-/// The page shows the first `count` of the outputs [`open_session`] gave it: they can go once the window hides.
+/// The page shows output `last` and those before it: they can go once the window hides.
 #[tauri::command(async)]
-fn outputs_shown(state: State<'_, AppState>, count: usize) {
-    state.outputs.lock().unwrap().seen(count);
+fn outputs_shown(state: State<'_, AppState>, last: u64) {
+    state.outputs.lock().unwrap().seen(last);
 }
 
 #[tauri::command(async)]
@@ -546,22 +546,47 @@ fn copy_text(app: AppHandle, state: State<'_, AppState>, text: String, showing: 
     }
 }
 
+/// What a menu item needs, for the first request of a showing only (see [`run`]): `None` for the others. After an error
+/// the window stays open for another pick.
+fn claimed<T>(
+    state: &AppState,
+    showing: u64,
+    find: impl FnOnce(&Session) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+    if !state.showing.lock().unwrap().claim(showing) {
+        return Ok(None);
+    }
+    let found = find(&state.session.lock().unwrap());
+    if found.is_err() {
+        state.showing.lock().unwrap().release(showing);
+    }
+    found.map(Some)
+}
+
 /// Copies the URL command `id` opens with the values typed in `query`, and hides the window, once per showing like a
 /// run. On an error the window stays open.
 #[tauri::command]
 fn copy_url(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, query: String) -> Result<(), String> {
-    let url = state.session.lock().unwrap().url(&id, &query)?;
-    copy_text(app, state, url, showing);
+    if let Some(url) = claimed(&state, showing, |session| session.url(&id, &query))? {
+        forget_translation(&state);
+        copy_and_hide(app, url, showing);
+    }
     Ok(())
 }
 
 /// Shows the installed app `id` in Finder / Explorer and hides the window, once per showing like a run.
 #[tauri::command]
 fn reveal_app(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64) -> Result<(), String> {
-    let file = state.session.lock().unwrap().app_file(&id)?;
-    if !state.showing.lock().unwrap().claim(showing) {
-        return Ok(());
-    }
+    let file = claimed(&state, showing, |session| {
+        // Finder and Explorer are only started, so they cannot report that it was removed since the apps were read.
+        let file = session.app_file(&id)?;
+        if file.exists() {
+            Ok(file)
+        } else {
+            Err(format!("{} no longer exists", file.display()))
+        }
+    })?;
+    let Some(file) = file else { return Ok(()) };
     hide_launcher(&app);
     std::thread::spawn(move || {
         if let Err(error) = settings_ui::reveal_path(&file, true) {
@@ -571,11 +596,12 @@ fn reveal_app(app: AppHandle, state: State<'_, AppState>, id: String, showing: u
     Ok(())
 }
 
-/// Opens the settings window on a new command that opens the installed app `id`.
+/// Opens the settings window on a new command that opens the installed app `id`, once per showing like a run.
 #[tauri::command]
-fn new_app_command(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let new = state.session.lock().unwrap().new_app(&id)?;
-    show_settings(&app, SettingsRequest::new_app(new));
+fn new_app_command(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64) -> Result<(), String> {
+    if let Some(new) = claimed(&state, showing, |session| session.new_app(&id))? {
+        show_settings(&app, SettingsRequest::new_app(new));
+    }
     Ok(())
 }
 
@@ -765,13 +791,16 @@ fn deliver(
     title: &str,
     output: Output,
     process: Process,
-    started: impl FnOnce(),
+    started: impl FnOnce() + Send,
 ) -> Result<(), String> {
     let what = format!("`{id}`");
     let running = help::start(&process, None, &what)?;
     drop(process);
-    started();
-    let ran = running.finish(output::LIMIT, &what)?;
+    // On another thread: it may wait for a lock or the disk, and the script's time limit must be watched meanwhile.
+    let ran = std::thread::scope(|scope| {
+        scope.spawn(started);
+        running.finish(output::LIMIT, &what)
+    })?;
     match output::finish(output, title, &ran).map_err(|reason| format!("`{id}` {reason}"))? {
         output::Finished::Show(shown) => {
             app.state::<AppState>().outputs.lock().unwrap().add(shown);

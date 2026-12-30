@@ -12,6 +12,8 @@ pub const LIMIT: Duration = Duration::from_secs(10 * 60);
 /// Output to show in the launcher.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Shown {
+    /// Tells it from the others in [`Waiting`], which sets it.
+    pub id: u64,
     /// The command's title.
     pub title: String,
     /// What to show. Empty when the script printed nothing.
@@ -28,19 +30,28 @@ pub struct Waiting {
     list: Vec<Shown>,
     /// How many of them, from the first, the page has shown.
     seen: usize,
+    /// How many were ever added.
+    added: u64,
 }
 
 impl Waiting {
     pub fn add(&mut self, shown: Shown) {
-        self.list.push(shown);
+        self.added += 1;
+        self.list.push(Shown {
+            id: self.added,
+            ..shown
+        });
     }
 
     pub fn all(&self) -> Vec<Shown> {
         self.list.clone()
     }
 
-    pub fn seen(&mut self, count: usize) {
-        self.seen = self.seen.max(count.min(self.list.len()));
+    /// The page shows output `last` and those before it. Named rather than counted: by the time this arrives, the window
+    /// may have been hidden and the list have changed.
+    pub fn seen(&mut self, last: u64) {
+        let count = self.list.partition_point(|shown| shown.id <= last);
+        self.seen = self.seen.max(count);
     }
 
     /// The window was hidden: what was on the screen is done with.
@@ -78,12 +89,17 @@ pub fn finish(output: Output, title: &str, ran: &Ran) -> Result<Finished, String
             let text = help::shorten(&plain);
             let plain = plain.trim_end();
             Ok(Finished::Show(Shown {
+                id: 0,
                 title: title.to_string(),
                 full: (text != plain && !help::was_cut(raw)).then(|| plain.to_string()),
                 text,
             }))
         }
         Output::Copy => {
+            // Something else reaped the script: it may have failed.
+            if ran.status.is_none() {
+                return Err("ended without telling whether it worked; nothing was copied".to_string());
+            }
             // Part of a value, or one with characters replaced, would be pasted as if it were the whole.
             if help::was_cut(&ran.stdout) {
                 return Err(format!(
@@ -162,10 +178,15 @@ mod tests {
             whole: false,
             ..ran(0, "half of it", "")
         };
+        let unknown = Ran {
+            status: None,
+            ..ran(0, "perhaps", "")
+        };
 
         for (ran, reason) in [
             (ran(0, "\n", "only a warning"), "printed nothing"),
             (held_open, "kept its output open"),
+            (unknown, "without telling"),
             (cut, "more than"),
             (binary, "UTF-8"),
         ] {
@@ -198,6 +219,26 @@ mod tests {
         assert_eq!(kept, ["a", "b"]);
         assert_eq!(left, ["c"]);
         assert_eq!(titles(&waiting), ["c"]);
+    }
+
+    #[test]
+    fn a_late_word_that_output_was_shown_does_not_cover_newer_output() {
+        // Arrange: a and b are on the screen, but only a was reported when the window hid.
+        let mut waiting = Waiting::default();
+        for text in ["a", "b"] {
+            waiting.add(shown(&ran(0, text, "")));
+        }
+        waiting.seen(1);
+        waiting.drop_seen();
+        waiting.add(shown(&ran(0, "c", "")));
+
+        // Act
+        waiting.seen(2);
+        waiting.drop_seen();
+
+        // Assert
+        let left: Vec<_> = waiting.all().into_iter().map(|shown| shown.text).collect();
+        assert_eq!(left, ["c"]);
     }
 
     #[test]
