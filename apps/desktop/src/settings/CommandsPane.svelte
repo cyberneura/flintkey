@@ -317,7 +317,12 @@
     }
   }
 
-  export function showTryFailure(message: string) {
+  /** The failure can come minutes later, when another command is open: its own messages stay then. */
+  export function showTryFailure({ id, message }: { id: string; message: string }) {
+    if (id !== selectedId) {
+      problems = [...problems, message];
+      return;
+    }
     problems = [message];
     status = '';
   }

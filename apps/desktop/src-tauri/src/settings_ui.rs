@@ -20,6 +20,13 @@ use tauri_plugin_global_shortcut::Shortcut;
 /// Sent to the settings window when a command started with "Try" fails after it was planned.
 pub const EVENT_TRY_FAILED: &str = "settings-try-failed";
 
+/// What [`EVENT_TRY_FAILED`] carries. With `output` it can come minutes later, when another command is open.
+#[derive(Clone, Serialize)]
+struct TryFailed {
+    id: String,
+    message: String,
+}
+
 type Problems = Vec<String>;
 
 fn problems(error: StoreError) -> Problems {
@@ -600,11 +607,11 @@ pub fn command_try(
         let tried = match (command.output, &plan) {
             (Some(output), Plan::Spawn(process)) => launch::resolve(process, &secrets)
                 .map_err(did_not_start)
-                .and_then(|process| crate::deliver(&app, &id, &command.title, output, process)),
+                .and_then(|process| crate::deliver(&app, &id, &command.title, output, process, || {})),
             _ => launch::execute(&plan, &secrets).map_err(did_not_start),
         };
         if let Err(message) = tried {
-            let _ = app.emit_to("settings", EVENT_TRY_FAILED, message);
+            let _ = app.emit_to("settings", EVENT_TRY_FAILED, TryFailed { id, message });
         }
     });
     Ok(())

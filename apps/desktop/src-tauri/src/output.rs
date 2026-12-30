@@ -20,6 +20,36 @@ pub struct Shown {
     pub full: Option<String>,
 }
 
+/// Output waiting to be shown. The page gets all of it each time it asks, and says how much of it is on the screen:
+/// an answer that arrives after the window was hidden shows nothing, so that output waits for the next showing.
+#[derive(Default)]
+pub struct Waiting {
+    /// Oldest first.
+    list: Vec<Shown>,
+    /// How many of them, from the first, the page has shown.
+    seen: usize,
+}
+
+impl Waiting {
+    pub fn add(&mut self, shown: Shown) {
+        self.list.push(shown);
+    }
+
+    pub fn all(&self) -> Vec<Shown> {
+        self.list.clone()
+    }
+
+    pub fn seen(&mut self, count: usize) {
+        self.seen = self.seen.max(count.min(self.list.len()));
+    }
+
+    /// The window was hidden: what was on the screen is done with.
+    pub fn drop_seen(&mut self) {
+        self.list.drain(..self.seen);
+        self.seen = 0;
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Finished {
     Show(Shown),
@@ -41,12 +71,11 @@ pub fn finish(output: Output, title: &str, ran: &Ran) -> Result<Finished, String
     match output {
         Output::Show => {
             // Many tools report to standard error even when all went well.
-            let raw = if help::plain(&ran.stdout).trim().is_empty() {
-                &ran.stderr
-            } else {
-                &ran.stdout
-            };
-            let (text, plain) = (help::clean(raw), help::plain(raw));
+            let (mut raw, mut plain) = (&ran.stdout, help::plain(&ran.stdout));
+            if plain.trim().is_empty() {
+                (raw, plain) = (&ran.stderr, help::plain(&ran.stderr));
+            }
+            let text = help::shorten(&plain);
             let plain = plain.trim_end();
             Ok(Finished::Show(Shown {
                 title: title.to_string(),
@@ -61,6 +90,9 @@ pub fn finish(output: Output, title: &str, ran: &Ran) -> Result<Finished, String
                     "printed more than {} KB; nothing was copied",
                     help::MAX_READ / 1024
                 ));
+            }
+            if !ran.whole {
+                return Err("left something running that kept its output open; nothing was copied".to_string());
             }
             if std::str::from_utf8(&ran.stdout).is_err() {
                 return Err("printed something other than UTF-8 text; nothing was copied".to_string());
@@ -85,6 +117,7 @@ mod tests {
         Ran {
             stdout: stdout.into(),
             stderr: stderr.into(),
+            whole: true,
             status: Some(ExitStatus::from_raw(code << 8)),
         }
     }
@@ -125,8 +158,14 @@ mod tests {
             ..ran(0, "", "")
         };
 
+        let held_open = Ran {
+            whole: false,
+            ..ran(0, "half of it", "")
+        };
+
         for (ran, reason) in [
             (ran(0, "\n", "only a warning"), "printed nothing"),
+            (held_open, "kept its output open"),
             (cut, "more than"),
             (binary, "UTF-8"),
         ] {
@@ -136,6 +175,29 @@ mod tests {
             // Assert
             assert!(error.contains(reason), "{error}");
         }
+    }
+
+    #[test]
+    fn output_waits_until_a_showing_in_which_it_was_on_the_screen_ends() {
+        // Arrange
+        let mut waiting = Waiting::default();
+        let titles = |waiting: &Waiting| waiting.all().into_iter().map(|shown| shown.text).collect::<Vec<_>>();
+        waiting.add(shown(&ran(0, "a", "")));
+        waiting.add(shown(&ran(0, "b", "")));
+
+        // Act: hidden before the page showed anything, then after it showed the first two of three.
+        waiting.drop_seen();
+        let kept = titles(&waiting);
+        waiting.seen(2);
+        waiting.add(shown(&ran(0, "c", "")));
+        waiting.drop_seen();
+        let left = titles(&waiting);
+        waiting.drop_seen();
+
+        // Assert
+        assert_eq!(kept, ["a", "b"]);
+        assert_eq!(left, ["c"]);
+        assert_eq!(titles(&waiting), ["c"]);
     }
 
     #[test]

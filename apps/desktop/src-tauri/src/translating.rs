@@ -433,6 +433,7 @@ mod tests {
         // Arrange
         use std::os::unix::process::ExitStatusExt;
         let ran = |code: i32, stderr: &str| Ran {
+            whole: true,
             stdout: Vec::new(),
             stderr: stderr.as_bytes().to_vec(),
             // A wait status: the exit code is in the high byte.

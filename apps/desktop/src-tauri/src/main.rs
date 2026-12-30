@@ -96,8 +96,9 @@ struct AppState {
     /// Whether the window could be turned into a panel that receives keyboard input.
     #[cfg(target_os = "macos")]
     panel: AtomicBool,
-    /// Output of scripts (`output: show`) that the page has not taken yet, oldest first. Kept in memory only.
-    outputs: Mutex<Vec<output::Shown>>,
+    /// Output of scripts (`output: show`), oldest first, until a showing in which the page showed it ends. Kept in
+    /// memory only.
+    outputs: Mutex<output::Waiting>,
     /// A quick translation that finished while the window was hidden (by 1Password's prompt taking the focus).
     /// Handed to the page once, when the window appears for it.
     translated: Mutex<Option<Translated>>,
@@ -261,7 +262,7 @@ fn send_views(session: &Session) -> Vec<SendView> {
 #[tauri::command(async)]
 fn open_session(state: State<'_, AppState>, query: String) -> View {
     let notices = std::mem::take(&mut *state.notices.lock().unwrap());
-    let outputs = std::mem::take(&mut *state.outputs.lock().unwrap());
+    let outputs = state.outputs.lock().unwrap().all();
     let Refreshed {
         rows,
         problems,
@@ -286,6 +287,12 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
         chat,
         send_to,
     }
+}
+
+/// The page shows the first `count` of the outputs [`open_session`] gave it: they can go once the window hides.
+#[tauri::command(async)]
+fn outputs_shown(state: State<'_, AppState>, count: usize) {
+    state.outputs.lock().unwrap().seen(count);
 }
 
 #[tauri::command(async)]
@@ -701,9 +708,7 @@ fn execute_and_record(app: &AppHandle, id: &str, job: &Job) {
     if let (Some(output), Plan::Spawn(process)) = (job.output, &job.plan) {
         match launch::resolve(process, &OnePassword::locate()) {
             Ok(process) => {
-                // Before the script runs: it may take minutes.
-                record();
-                if let Err(message) = deliver(app, id, &job.title, output, process) {
+                if let Err(message) = deliver(app, id, &job.title, output, process, record) {
                     notify(app, message);
                 }
             }
@@ -719,13 +724,24 @@ fn execute_and_record(app: &AppHandle, id: &str, job: &Job) {
 }
 
 /// Runs a script to its end and does with its output what `output` says. `process` holds the values of the secrets it
-/// uses. What it printed is neither logged nor written to disk. An error says why there is nothing, for the user.
-fn deliver(app: &AppHandle, id: &str, title: &str, output: Output, process: Process) -> Result<(), String> {
-    let ran = help::run(&process, None, output::LIMIT, &format!("`{id}`"));
+/// uses, and is dropped as soon as the script has started; `started` is called then. What it printed is neither logged
+/// nor written to disk. An error says why there is nothing, for the user.
+fn deliver(
+    app: &AppHandle,
+    id: &str,
+    title: &str,
+    output: Output,
+    process: Process,
+    started: impl FnOnce(),
+) -> Result<(), String> {
+    let what = format!("`{id}`");
+    let running = help::start(&process, None, &what)?;
     drop(process);
-    match output::finish(output, title, &ran?).map_err(|reason| format!("`{id}` {reason}"))? {
+    started();
+    let ran = running.finish(output::LIMIT, &what)?;
+    match output::finish(output, title, &ran).map_err(|reason| format!("`{id}` {reason}"))? {
         output::Finished::Show(shown) => {
-            app.state::<AppState>().outputs.lock().unwrap().push(shown);
+            app.state::<AppState>().outputs.lock().unwrap().add(shown);
             // Like a notice: the user may be typing in another app by now.
             show_launcher(app, Focus::Leave);
             Ok(())
@@ -1099,6 +1115,7 @@ fn hide_window(app: &AppHandle) {
         return;
     }
     let _ = window.hide();
+    state.outputs.lock().unwrap().drop_seen();
     diag::log("hidden");
     // Without the panel, Flintkey is the frontmost app. Hiding the window alone does not return
     // keyboard input to the previous app.
@@ -1313,7 +1330,7 @@ fn main() -> ExitCode {
         )),
         hotkeys: Mutex::new(Registry::default()),
         notices: Mutex::new(Vec::new()),
-        outputs: Mutex::new(Vec::new()),
+        outputs: Mutex::default(),
         showing: Mutex::new(Showing::default()),
         icons: icons::Icons::new(state_dir.join("icon-cache"), config_dir.clone()),
         has_key: AtomicBool::new(false),
@@ -1380,6 +1397,7 @@ fn main() -> ExitCode {
             focus_log,
             focus_log_enabled,
             open_session,
+            outputs_shown,
             refresh,
             search,
             icon,

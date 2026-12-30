@@ -61,6 +61,9 @@ pub fn capture(process: &Process, limit: Duration) -> Result<String, String> {
 pub struct Ran {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    /// Whether standard output was read to its end. A background job that holds it open, or a read error, leaves only
+    /// what had arrived.
+    pub whole: bool,
     /// `None` when the system reaped the program itself, so its status is not known.
     pub status: Option<ExitStatus>,
 }
@@ -70,10 +73,27 @@ pub fn was_cut(stream: &[u8]) -> bool {
     stream.len() > MAX_READ
 }
 
-/// Runs `process` to its end, for at most `limit`, and returns what it printed. `input` is written to its standard
-/// input, which is then closed; without it the program has no input. `what` names the program in errors. A program
-/// still running at the limit is stopped, with everything it started.
+/// Runs `process` to its end, for at most `limit`, and returns what it printed ([`start`], then [`Running::finish`]).
 pub fn run(process: &Process, input: Option<Vec<u8>>, limit: Duration, what: &str) -> Result<Ran, String> {
+    start(process, input, what)?.finish(limit, what)
+}
+
+/// A stream of the program being read on another thread: what has arrived, and a channel that says whether the end
+/// was reached once the reading stops.
+type Reading = (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<bool>);
+
+/// A program that has started. Its output is being read.
+pub struct Running {
+    child: std::process::Child,
+    started: Instant,
+    stdout: Reading,
+    stderr: Reading,
+}
+
+/// Starts `process`. `input` is written to its standard input, which is then closed; without it the program has no
+/// input. `what` names the program in errors. `process` is not needed afterwards: a caller whose environment holds
+/// secrets can drop it.
+pub fn start(process: &Process, input: Option<Vec<u8>>, what: &str) -> Result<Running, String> {
     let mut command = Command::new(&process.program);
     command
         .args(&process.args)
@@ -99,6 +119,7 @@ pub fn run(process: &Process, input: Option<Vec<u8>>, limit: Duration, what: &st
     let mut child = command
         .spawn()
         .map_err(|error| format!("{what} could not start: {error}"))?;
+    let started = Instant::now();
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         // Written on another thread: a program that answers before reading all its input would otherwise wait on
         // us while we wait on it. A write error only means it stopped reading.
@@ -107,74 +128,104 @@ pub fn run(process: &Process, input: Option<Vec<u8>>, limit: Duration, what: &st
         });
     }
     // Read both pipes while waiting: a child that fills a pipe nobody reads would never finish.
-    let reader = |pipe: Option<Box<dyn Read + Send>>| {
+    let reader = |pipe: Option<Box<dyn Read + Send>>| -> Reading {
         let read = Arc::new(Mutex::new(Vec::new()));
-        let (done, finished) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel();
         let filling = Arc::clone(&read);
         std::thread::spawn(move || {
             let Some(mut pipe) = pipe else { return };
             let mut chunk = [0u8; 8192];
-            while let Ok(count @ 1..) = pipe.read(&mut chunk) {
-                let mut bytes = filling.lock().unwrap();
-                let room = (MAX_READ + 1).saturating_sub(bytes.len());
-                bytes.extend_from_slice(&chunk[..count.min(room)]);
-            }
-            drop(done);
+            let whole = loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break true,
+                    Ok(count) => {
+                        let mut bytes = filling.lock().unwrap();
+                        let room = (MAX_READ + 1).saturating_sub(bytes.len());
+                        bytes.extend_from_slice(&chunk[..count.min(room)]);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break false,
+                }
+            };
+            let _ = done.send(whole);
         });
         (read, finished)
     };
     let stdout = reader(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
     let stderr = reader(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
-    let started = Instant::now();
-    // Signals go to process ids. When the system reaps children by itself, the command's id may be free (and reused)
-    // by the time a signal is sent, so then none is sent.
-    let mut can_signal = !reaped_by_the_system();
-    loop {
-        match has_exited(&mut child) {
-            Ok(Exit::Exited) => break,
-            Ok(Exit::Gone) => {
-                can_signal = false;
-                break;
-            }
-            Ok(Exit::Running) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
-            Ok(Exit::Running) => {
-                if can_signal {
-                    stop_tree(&mut child);
-                    let _ = child.wait();
+    Ok(Running {
+        child,
+        started,
+        stdout,
+        stderr,
+    })
+}
+
+impl Running {
+    /// Waits for the program's end, for at most `limit` since it started, and returns what it printed. A program still
+    /// running at the limit is stopped, with everything it started.
+    pub fn finish(self, limit: Duration, what: &str) -> Result<Ran, String> {
+        let Running {
+            mut child,
+            started,
+            stdout,
+            stderr,
+        } = self;
+        // Signals go to process ids. When the system reaps children by itself, the command's id may be free (and reused)
+        // by the time a signal is sent, so then none is sent.
+        let mut can_signal = !reaped_by_the_system();
+        loop {
+            match has_exited(&mut child) {
+                Ok(Exit::Exited) => break,
+                Ok(Exit::Gone) => {
+                    can_signal = false;
+                    break;
                 }
-                return Err(format!("{what} did not finish within {} seconds", limit.as_secs()));
-            }
-            Err(error) => {
-                if can_signal {
-                    stop_tree(&mut child);
-                    let _ = child.wait();
+                Ok(Exit::Running) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+                Ok(Exit::Running) => {
+                    if can_signal {
+                        stop_tree(&mut child);
+                        let _ = child.wait();
+                    }
+                    return Err(format!("{what} did not finish within {} seconds", limit.as_secs()));
                 }
-                return Err(format!("{what} could not be waited for: {error}"));
+                Err(error) => {
+                    if can_signal {
+                        stop_tree(&mut child);
+                        let _ = child.wait();
+                    }
+                    return Err(format!("{what} could not be waited for: {error}"));
+                }
             }
         }
+        // A background job the command left running keeps the pipes open, so the reads may never end: wait only for
+        // what is left of the limit, and not for long, then take what has arrived.
+        let deadline = (started + limit).min(Instant::now() + READ_AFTER_EXIT);
+        let collect = |(read, finished): Reading| {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(100));
+            let whole = finished.recv_timeout(left).unwrap_or(false);
+            (std::mem::take(&mut *read.lock().unwrap()), whole)
+        };
+        let (stdout, whole) = collect(stdout);
+        let (stderr, _) = collect(stderr);
+        // The program only prints, so whatever it left running in its group is stopped; that also closes the pipes and
+        // ends the reading threads. The command is reaped only after this, which keeps the group's id from being reused.
+        // Its status is unknown when the system has already reaped it.
+        let status = if can_signal {
+            stop_group(child.id());
+            child.wait().ok()
+        } else {
+            None
+        };
+        Ok(Ran {
+            stdout,
+            stderr,
+            whole,
+            status,
+        })
     }
-    // A background job the command left running keeps the pipes open, so the reads may never end: wait only for
-    // what is left of the limit, and not for long, then take what has arrived.
-    let deadline = (started + limit).min(Instant::now() + READ_AFTER_EXIT);
-    let collect = |(read, finished): (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>)| {
-        let left = deadline
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(100));
-        let _ = finished.recv_timeout(left);
-        std::mem::take(&mut *read.lock().unwrap())
-    };
-    let stdout = collect(stdout);
-    let stderr = collect(stderr);
-    // The program only prints, so whatever it left running in its group is stopped; that also closes the pipes and
-    // ends the reading threads. The command is reaped only after this, which keeps the group's id from being reused.
-    // Its status is unknown when the system has already reaped it.
-    let status = if can_signal {
-        stop_group(child.id());
-        child.wait().ok()
-    } else {
-        None
-    };
-    Ok(Ran { stdout, stderr, status })
 }
 
 /// Stops the command and, on Unix, everything it started. Windows finds a process's children by the parent id it
@@ -309,10 +360,14 @@ pub fn plain(raw: &[u8]) -> String {
     out
 }
 
-/// [`plain`] text cut to [`MAX_LINES`] lines and [`MAX_BYTES`] bytes, to show.
+/// [`plain`] text, cut to show.
 pub fn clean(raw: &[u8]) -> String {
-    let out = plain(raw);
-    let mut lines: Vec<&str> = out.trim_end().lines().collect();
+    shorten(&plain(raw))
+}
+
+/// `text` cut to [`MAX_LINES`] lines and [`MAX_BYTES`] bytes.
+pub fn shorten(text: &str) -> String {
+    let mut lines: Vec<&str> = text.trim_end().lines().collect();
     let mut cut = lines.len() > MAX_LINES;
     lines.truncate(MAX_LINES);
     let mut text = lines.join("\n");

@@ -724,14 +724,15 @@ output: copy
   ends. After that it is stopped, with what it started, and the launcher says so. On Windows only the script's shell
   is stopped (see [Help](#help)).
 - What the script leaves running in the background is stopped when the script ends, since it could keep the output
-  open; the output is read for at most 5 seconds more then. To start something that stays, leave `output` out.
+  open; the output is read for at most 5 seconds more then, and `show` shows what had arrived. To start something that
+  stays, leave `output` out.
 - An exit status other than 0 is a failure: the launcher shows the status and the standard error, as an error, and
   nothing is copied. With PowerShell that is the status of the last command.
 - `show` shows standard output, or standard error when that is empty (many tools report there even when all went
   well), cut at 200 lines or 32 KB. Copying it copies the whole, unless there was more than 1 MB, of which the rest is
   not kept. A script that printed nothing is reported as done.
 - `copy` says nothing when it worked. It leaves the clipboard alone and shows an error when nothing was printed, when
-  there was more than 1 MB, and when the output is not UTF-8: part of a value or a damaged one must not be pasted as if
+  there was more than 1 MB, when a background job still held the output open, and when it is not UTF-8: part of a value or a damaged one must not be pasted as if
   it were the whole. Windows PowerShell prints in the system's code page, so only ASCII is sure to work there.
 - The result does not take key input, like a run failure (see [Error display](#error-display)): the user may be typing
   in another app by the time the script ends. A click in the window gives it the keyboard. On Windows, where the window

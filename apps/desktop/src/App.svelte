@@ -156,6 +156,10 @@
    * change what Enter does.
    */
   let outputFirst = $state(false);
+  /** The user has typed or moved in the list since the window appeared. */
+  let used = false;
+  /** The selected row was moved to, in the list for the text typed now. */
+  let moved = false;
   const copiesOutput = $derived(outputFirst && query === '' && outputs[0]?.text !== undefined && outputs[0].text !== '');
 
   function copyOutput(output: Output) {
@@ -270,8 +274,13 @@
   // The list and the showing number come from the same response. Stale responses are dropped whole,
   // so the number never goes stale on its own.
   const results = latestOnly<{ rows: Row[]; showing?: number }>((found) => {
+    // Something arrived while the user was choosing a row: the list is read again, and the choice stays.
+    const chosen = found.showing !== undefined && moved ? rows[selected]?.id : undefined;
     rows = found.rows;
-    selected = 0;
+    selected = Math.max(
+      0,
+      rows.findIndex((row) => row.id === chosen),
+    );
     if (found.showing !== undefined) {
       showing = found.showing;
     }
@@ -287,18 +296,24 @@
     return element === input ? 'input' : (element?.tagName.toLowerCase() ?? 'none');
   };
 
+  let timesHidden = 0;
+
   async function openSession() {
     // Focus before anything is fetched: a key pressed before the input has focus is lost, and the list may take
     // a moment (the files are read after the window appears).
     input?.focus();
     // This can be called for a notice while the window is open. Fetch the list for the text already typed.
+    const hidden = timesHidden;
     const view = invoke<View>('open_session', { query });
     results.start(view.then((opened) => ({ rows: opened.rows, showing: opened.showing })));
     const opened = await view;
-    notices = opened.notices;
-    if (opened.outputs.length > 0) {
-      outputs = [...opened.outputs].reverse().concat(outputs);
-      outputFirst = query === '';
+    // Added to those of this showing: a failure must not go because something else has news.
+    notices = [...notices, ...opened.notices];
+    // Not after the window was hidden (the app keeps them for the next showing), and not an older, shorter answer.
+    if (hidden === timesHidden && opened.outputs.length > outputs.length) {
+      outputs = [...opened.outputs].reverse();
+      outputFirst = query === '' && !used;
+      invoke('outputs_shown', { count: outputs.length }).catch(() => {});
     }
     configProblems = opened.problems;
     configDir = opened.config_dir;
@@ -515,6 +530,8 @@
       invoke('open_settings');
     } else {
       outputFirst = false;
+      used = true;
+      moved = true;
       selected = moveSelection(selected, rows.length, intent === 'next' ? 1 : -1);
     }
   }
@@ -580,6 +597,10 @@
         blocked = false;
         outputs = [];
         outputFirst = false;
+        used = false;
+        moved = false;
+        notices = [];
+        timesHidden += 1;
         releaseModifiers();
         translation = null;
         translations += 1;
@@ -631,6 +652,8 @@
         oninput={(event) => {
           blocked = false;
           outputFirst = false;
+          used = true;
+          moved = false;
           search(event.currentTarget.value);
         }}
         oncompositionstart={() => (composing = true)}
