@@ -108,8 +108,8 @@ volumes, areas, speeds, data sizes and times work, without a network connection.
 
 When nothing matches, the list offers to send the text somewhere: Google, ChatGPT, Claude or Spotlight. You type
 first and choose where it goes afterwards, so there are no prefixes to remember. When something does match, Command+K
-offers the same places. You can change the list to any web
-address or shell command, and give a destination its own keys (for example, Shift+Enter always searches Google).
+offers the same places. You can change the list to any web address or shell command, and give a destination its own keys
+(for example, Shift+Enter always searches Google).
 
 ## Translate with Option+Enter
 

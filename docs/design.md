@@ -1383,7 +1383,7 @@ Plugins will be external processes (any language, a crash does not stop the main
 
 Opened from the tray menu (Settings…, or About Flintkey for the About pane), with ⌘, (Ctrl+, elsewhere) in the
 launcher, with one of the launcher's [built-in commands](#built-in-commands-for-flintkey-itself), or at a command
-or on a new command for an app, from a row's menu (see [Controls](#controls)). The panes are,
+with Edit Command…, or on a new command for an app, from a row's menu (see [Controls](#controls)). The panes are,
 in order: General, Commands, one per quick feature (Quick translation, Quick chat), Send to, About. Everything it changes is
 written
 to the YAML files through `Store`, so hand-written comments and formatting survive (see "Saving"). A file can also be
