@@ -289,10 +289,10 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
     }
 }
 
-/// The page shows the first `count` of the outputs [`open_session`] gave it: they can go once the window hides.
+/// The page shows output `last` and those before it: they can go once the window hides.
 #[tauri::command(async)]
-fn outputs_shown(state: State<'_, AppState>, count: usize) {
-    state.outputs.lock().unwrap().seen(count);
+fn outputs_shown(state: State<'_, AppState>, last: u64) {
+    state.outputs.lock().unwrap().seen(last);
 }
 
 #[tauri::command(async)]
@@ -732,13 +732,16 @@ fn deliver(
     title: &str,
     output: Output,
     process: Process,
-    started: impl FnOnce(),
+    started: impl FnOnce() + Send,
 ) -> Result<(), String> {
     let what = format!("`{id}`");
     let running = help::start(&process, None, &what)?;
     drop(process);
-    started();
-    let ran = running.finish(output::LIMIT, &what)?;
+    // On another thread: it may wait for a lock or the disk, and the script's time limit must be watched meanwhile.
+    let ran = std::thread::scope(|scope| {
+        scope.spawn(started);
+        running.finish(output::LIMIT, &what)
+    })?;
     match output::finish(output, title, &ran).map_err(|reason| format!("`{id}` {reason}"))? {
         output::Finished::Show(shown) => {
             app.state::<AppState>().outputs.lock().unwrap().add(shown);

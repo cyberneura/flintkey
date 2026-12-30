@@ -69,6 +69,7 @@
 
   /** What a script printed (`output: show`). */
   interface Output {
+    id: number;
     /** The command's title. */
     title: string;
     /** Empty when it printed nothing. */
@@ -171,18 +172,22 @@
 
   /**
    * The pointer selects the row under it. The page also gets this event when rows move under a resting pointer (the
-   * window appears, output takes room above them): that is not the user choosing a row.
+   * window appears, output takes room above them): that is not the user choosing a row. Nor can the first event of a
+   * showing be told from that; a pointer that really moves sends another at once.
    */
   function point(event: MouseEvent, index: number) {
     const last = pointer;
     pointer = { x: event.screenX, y: event.screenY };
-    if (last && last.x === pointer.x && last.y === pointer.y) return;
+    if (!last || (last.x === pointer.x && last.y === pointer.y)) return;
+    choose(index);
+  }
+
+  /** The user went to a row: Enter runs it, and it stays selected when the list is read again. */
+  function choose(index: number) {
     selected = index;
-    if (last) {
-      outputFirst = false;
-      used = true;
-      moved = true;
-    }
+    outputFirst = false;
+    used = true;
+    moved = true;
   }
 
   const current = $derived<Row | undefined>(rows[selected]);
@@ -210,7 +215,7 @@
       menu = null;
       return;
     }
-    selected = index;
+    choose(index);
     const items: MenuItem[] = [
       { label: 'Run', key: '↵', act: () => run(row) },
       {
@@ -224,7 +229,7 @@
     menu = { x: event.clientX, y: event.clientY, items, active: -1 };
   }
 
-  function choose(item: MenuItem) {
+  function pick(item: MenuItem) {
     menu = null;
     item.act();
   }
@@ -292,9 +297,9 @@
 
   // The list and the showing number come from the same response. Stale responses are dropped whole,
   // so the number never goes stale on its own.
-  const results = latestOnly<{ rows: Row[]; showing?: number }>((found) => {
-    // Something arrived while the user was choosing a row: the list is read again, and the choice stays.
-    const chosen = found.showing !== undefined && moved ? rows[selected]?.id : undefined;
+  const results = latestOnly<{ rows: Row[]; showing?: number; again?: boolean }>((found) => {
+    // The list for the same text was read again (something arrived, the files changed): the user's choice stays.
+    const chosen = found.again && moved ? rows[selected]?.id : undefined;
     rows = found.rows;
     selected = Math.max(
       0,
@@ -324,7 +329,7 @@
     // This can be called for a notice while the window is open. Fetch the list for the text already typed.
     const hidden = timesHidden;
     const view = invoke<View>('open_session', { query });
-    results.start(view.then((opened) => ({ rows: opened.rows, showing: opened.showing })));
+    results.start(view.then((opened) => ({ rows: opened.rows, showing: opened.showing, again: true })));
     const opened = await view;
     // Added to those of this showing: a failure must not go because something else has news.
     notices = [...notices, ...opened.notices];
@@ -332,7 +337,7 @@
     if (hidden === timesHidden && opened.outputs.length > outputs.length) {
       outputs = [...opened.outputs].reverse();
       outputFirst = query === '' && !used;
-      invoke('outputs_shown', { count: outputs.length }).catch(() => {});
+      invoke('outputs_shown', { last: outputs[0].id }).catch(() => {});
     }
     configProblems = opened.problems;
     configDir = opened.config_dir;
@@ -397,7 +402,7 @@
   /** The commands and apps were loaded again: search for the text typed so far in the new list. */
   async function refresh() {
     const refreshed = invoke<Refreshed>('refresh', { query });
-    results.start(refreshed.then((found) => ({ rows: found.rows })));
+    results.start(refreshed.then((found) => ({ rows: found.rows, again: true })));
     const found = await refreshed;
     configProblems = found.problems;
     applyTranslateSettings(found.translate);
@@ -494,7 +499,7 @@
         } else if (action.kind === 'close') {
           menu = null;
         } else if (!event.repeat) {
-          choose(menu.items[action.index]);
+          pick(menu.items[action.index]);
         }
         return;
       }
@@ -548,10 +553,7 @@
     } else if (intent === 'settings') {
       invoke('open_settings');
     } else {
-      outputFirst = false;
-      used = true;
-      moved = true;
-      selected = moveSelection(selected, rows.length, intent === 'next' ? 1 : -1);
+      if (rows.length > 0) choose(moveSelection(selected, rows.length, intent === 'next' ? 1 : -1));
     }
   }
 
@@ -929,7 +931,7 @@
             ? 'bg-amber-500/25'
             : ''}"
           onmousemove={() => menu && (menu.active = index)}
-          onclick={() => choose(item)}
+          onclick={() => pick(item)}
         >
           <span>{item.label}</span>
           {#if item.key}
