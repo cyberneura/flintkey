@@ -8,7 +8,7 @@ use crate::hotkeys;
 use crate::login;
 use crate::{AppState, sync_hotkeys};
 use flintkey_core::chat::{self, Provider};
-use flintkey_core::launch::{self, Machine};
+use flintkey_core::launch::{self, Machine, Plan};
 use flintkey_core::secrets::OnePassword;
 use flintkey_core::store::{StoreError, StoredCommand};
 use flintkey_core::{Command, Os, hotkey, parse_command, settings, translate};
@@ -19,6 +19,13 @@ use tauri_plugin_global_shortcut::Shortcut;
 
 /// Sent to the settings window when a command started with "Try" fails after it was planned.
 pub const EVENT_TRY_FAILED: &str = "settings-try-failed";
+
+/// What [`EVENT_TRY_FAILED`] carries. With `output` it can come minutes later, when another command is open.
+#[derive(Clone, Serialize)]
+struct TryFailed {
+    id: String,
+    message: String,
+}
 
 type Problems = Vec<String>;
 
@@ -561,8 +568,8 @@ pub fn command_delete(
     Ok(())
 }
 
-/// Runs the saved command once, without recording a use. A failure to plan is returned; a failure to start
-/// arrives later as [`EVENT_TRY_FAILED`].
+/// Runs the saved command once, without recording a use. Its `output` works as from the launcher. A failure to plan is
+/// returned; a failure to start, and with `output` a script that failed, arrives later as [`EVENT_TRY_FAILED`].
 #[tauri::command]
 pub fn command_try(
     app: AppHandle,
@@ -571,7 +578,7 @@ pub fn command_try(
     id: String,
 ) -> Result<(), Problems> {
     require_settings_window(window.label())?;
-    let plan = {
+    let (command, plan) = {
         let session = state.session.lock().unwrap();
         let source = session.store().read_command_source(&id).map_err(problems)?;
         let command =
@@ -590,12 +597,21 @@ pub fn command_try(
         let quoting = flintkey_core::params::Shell::of(session.os(), shell.as_deref());
         let action = flintkey_core::params::bind(&command.action, &command.params, &[], quoting)
             .map_err(|error| vec![format!("{error}; try it from the launcher")])?;
-        launch::plan(&action, &machine).map_err(|error| vec![error.to_string()])?
+        let plan = launch::plan(&action, &machine).map_err(|error| vec![error.to_string()])?;
+        (command, plan)
     };
     // 1Password may ask to unlock; do not hold up the main thread.
     std::thread::spawn(move || {
-        if let Err(error) = launch::execute(&plan, &OnePassword::locate()) {
-            let _ = app.emit_to("settings", EVENT_TRY_FAILED, format!("`{id}` did not start: {error}"));
+        let secrets = OnePassword::locate();
+        let did_not_start = |error: launch::LaunchError| format!("`{id}` did not start: {error}");
+        let tried = match (command.output, &plan) {
+            (Some(output), Plan::Spawn(process)) => launch::resolve(process, &secrets)
+                .map_err(did_not_start)
+                .and_then(|process| crate::deliver(&app, &id, &command.title, output, process, || {})),
+            _ => launch::execute(&plan, &secrets).map_err(did_not_start),
+        };
+        if let Err(message) = tried {
+            let _ = app.emit_to("settings", EVENT_TRY_FAILED, TryFailed { id, message });
         }
     });
     Ok(())

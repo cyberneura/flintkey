@@ -178,7 +178,7 @@ A white background is never shown, not even for a moment.
 | Typing | Filter |
 | ↓ / Tab / Ctrl+N | Next candidate (after the last comes the first) |
 | ↑ / Shift+Tab / Ctrl+P | Previous candidate |
-| Enter | Run and hide the window. If the command needs a value that is not typed yet, fill in its keyword instead (see [Parameters](#parameters)). On the calculator's row, copy the result (see [Calculator](#calculator)). While a quick translation is shown, copy it |
+| Enter | Run and hide the window. If the command needs a value that is not typed yet, fill in its keyword instead (see [Parameters](#parameters)). On the calculator's row, copy the result (see [Calculator](#calculator)). While a quick translation is shown, copy it. When a script's output has just appeared, copy it (see [Script output](#script-output)) |
 | The `quick_translate` modifier keys + Enter | Translate the input (see [Quick translation](#quick-translation)) |
 | The `quick_chat` modifier keys + Enter | Start a chat with the input as the first message (see [Quick chat](#quick-chat)) |
 | The modifier keys of a `send_to` destination + Enter | Send the input there (see [Send to](#send-to)) |
@@ -429,7 +429,7 @@ Keys per `type`:
 |---|---|---|
 | `url` | `url` (required) | A URL with a scheme. Besides `https://`, custom schemes such as `claude://` are allowed |
 | `app` | `app` (required), `args` | An app name or path. `args` is a list of strings |
-| `script` | `run` (required), `cwd`, `env` | A command run in a shell. `env` values can be `op://` references |
+| `script` | `run` (required), `cwd`, `env`, `output` | A command run in a shell. `env` values can be `op://` references. `output`: what to do with what it prints. See [Script output](#script-output) |
 | `terminal` | `run` (required), `cwd` | A command run in a newly opened terminal app |
 
 `hotkey` format: modifier keys and a key joined with `+`. Case-insensitive.
@@ -660,7 +660,7 @@ Reading uses `serde-saphyr`, and in-place editing uses `yaml-edit`.
 - They are resolved with the 1Password CLI (`op inject`) just before running, and passed to the child process as environment variables.
 - All references needed for one run are resolved with a single `op inject` (so the unlock prompt appears once).
 - The run plan (`launch::plan`) does not resolve references. Just showing a plan never asks
-  to unlock 1Password. Resolution happens in `launch::execute`, and the resolved values are discarded once they are passed to the child process.
+  to unlock 1Password. Resolution happens in `launch::execute` (`launch::resolve` for a script with `output`), and the resolved values are discarded once they are passed to the child process.
 - Resolved values are not written to disk. Debug output shows only the environment variable names.
 - The command is not launched if a resolved value is empty, the number of values does not match the number of references, or a reference remains unreplaced.
 - `help_run` never resolves references: they are left out of its environment (see [Help](#help)).
@@ -686,13 +686,14 @@ Reading uses `serde-saphyr`, and in-place editing uses `yaml-edit`.
   If Terminal was not running, the empty window it opens at launch is used.
 - Astragal is run through the command-line tool in `/Applications/Astragal.app`; `run` is one `-e` argument, so
   Astragal's shell receives it as is. An Astragal installed elsewhere is not found.
-- Running does not wait for the command to finish.
+- Running does not wait for the command to finish, except a script with `output`.
 - Values typed for `params` are put into the action before the plan is made (see [Parameters](#parameters)).
 
 Limitations:
 
 - Once the helper process used for launching (`osascript`, `open` etc.) has started, the run is treated as a success. Later failures
-  (such as macOS not allowing control of Terminal.app) are not detected. Script output is also discarded.
+  (such as macOS not allowing control of Terminal.app) are not detected. The output of a script without `output` is discarded, and
+  its failure is not noticed.
 - With `terminal`, specifying `cwd` types `cd <cwd> && <run>` into the terminal. If `run` is split into
   several statements by `;` or newlines, the second and later statements run even if `cd` fails.
 - Quoting of `cwd` follows POSIX shell rules. In fish, a path containing a backslash cannot be passed correctly.
@@ -700,6 +701,50 @@ Limitations:
 - iTerm2 is not supported. With the approach of sending text right after creating a window, the input gets mixed with the replies to
   queries that the shell's startup sends to the terminal, and the command can be broken.
 - "Type into the terminal without running" is not supported.
+
+### Script output
+
+```yaml
+title: My IP address
+keyword: ip
+type: script
+run: curl -s https://example.com/ip
+output: copy
+```
+
+| `output` | What happens |
+|---|---|
+| none (default) | The script is started and left alone. Its output is discarded |
+| `show` | When it ends, the launcher shows what it printed. Enter copies it |
+| `copy` | When it ends, its standard output, without the newlines at its end, is copied to the clipboard |
+
+- The launcher hides as for any command, and the script runs on a thread of its own, with the runner of `help_run`
+  (`help::run`): a process group of its own, no input, terminal colors and cursor movement removed from the output.
+- **It may take 10 minutes.** Long enough for a deploy, and a script that waits for something that never comes still
+  ends. After that it is stopped, with what it started, and the launcher says so. On Windows only the script's shell
+  is stopped (see [Help](#help)).
+- What the script leaves running in the background is stopped when the script ends, since it could keep the output
+  open; the output is read for at most 5 seconds more then, and `show` shows what had arrived. To start something that
+  stays, leave `output` out.
+- An exit status other than 0 is a failure: the launcher shows the status and the standard error, as an error, and
+  nothing is copied. With PowerShell that is the status of the last command.
+- `show` shows standard output, or standard error when that is empty (many tools report there even when all went
+  well), cut at 200 lines or 32 KB. Copying it copies the whole, unless there was more than 1 MB, of which the rest is
+  not kept. A script that printed nothing is reported as done.
+- `copy` says nothing when it worked. It leaves the clipboard alone and shows an error when nothing was printed, when
+  there was more than 1 MB, when a background job still held the output open, and when it is not UTF-8: part of a value or a damaged one must not be pasted as if
+  it were the whole. Windows PowerShell prints in the system's code page, so only ASCII is sure to work there.
+- The result does not take key input, like a run failure (see [Error display](#error-display)): the user may be typing
+  in another app by the time the script ends. A click in the window gives it the keyboard. On Windows, where the window
+  cannot appear without taking key input, the result waits and is shown the next time the user shows the launcher.
+  Copying works there while the launcher stays hidden.
+- Enter copies the newest output only while nothing is typed and the selection has not been moved, with keys or the
+  pointer, since it appeared. Output that arrives while the launcher is in use is shown with a Copy button and does not
+  change what Enter does. Output of several scripts is listed newest first. It goes away when the window hides.
+- Hotkeys and Try in the settings window work the same (Try reports a failure in the settings window).
+- Secret references are resolved just before the script runs, as always. What it printed is kept in memory until the
+  launcher has shown it, and is neither logged nor written to disk.
+- Quitting Flintkey does not stop a script that still runs; its result is lost, and so is its time limit.
 
 ## Search ranking
 
@@ -1447,7 +1492,7 @@ Used for the launcher hotkey and for command hotkeys.
   the YAML into the form.
 - New: the file name (id) defaults to the title in lowercase with hyphens. An id that is already taken is refused,
   so a new command never overwrites a file.
-- Parameters (name, required, as typed), Help and Help command fields. A parameter row with an empty name is not saved.
+- Parameters (name, required, as typed), Help and Help command fields, and for a script what to do with its output. A parameter row with an empty name is not saved.
 - Try runs the saved command once without counting it as a use, with nothing typed for its parameters (a required
   one stops it with a reason). Show in Finder reveals the file. Delete asks for a
   second click.

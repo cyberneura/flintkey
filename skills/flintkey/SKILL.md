@@ -76,7 +76,7 @@ Keys per `type`. A key of another type is an error (`cwd` with `type: url`, for 
 |---|---|---|
 | `url` | `url` (required) | Opens the URL. It needs a scheme; custom ones such as `obsidian://` work |
 | `app` | `app` (required), `args` | Opens an app by name or path. `args` is a list of strings |
-| `script` | `run` (required), `cwd`, `env` | Runs `run` in the user's login shell (PowerShell on Windows). The output is discarded and the launcher does not wait |
+| `script` | `run` (required), `cwd`, `env`, `output` | Runs `run` in the user's login shell (PowerShell on Windows). Without `output`, what it prints is discarded and a failure is not noticed. See "Script output" |
 | `terminal` | `run` (required), `cwd` | Opens a terminal window and runs `run` in it. macOS and Windows only |
 
 A leading `~/` in `cwd` and `app` is the home directory.
@@ -88,11 +88,23 @@ What makes a file invalid (the whole command is then missing from the launcher, 
 - an empty `title`, `keyword`, `help`, `help_run`, `hotkey`, `icon`, `tags`, `url`, `app`, `run` or `cwd`
 - a broken parameter rule (see "Parameters")
 - the same word twice in `keyword` or in `tags`
-- a `url` without a scheme, an unknown `type` or OS name
+- a `url` without a scheme, an unknown `type`, `output` or OS name
 - an `env` name that is empty or contains `=`
 - an empty file
 
 One invalid file does not affect the other commands.
+
+### Script output
+
+`output` on a `script` command, from Flintkey 0.30.0 (an older app reports it as an unknown key):
+
+- `output: show`: when the script ends, the launcher appears with what it printed; Enter copies it.
+- `output: copy`: when it ends, its standard output is copied, without the newlines at its end. Print only the value.
+
+With either, a script that exits with a status other than 0 shows its standard error, and one that runs longer than 10
+minutes is stopped. What it leaves in the background is stopped when it ends, so leave `output` out of a command that
+starts something that stays (a server, `open`-like tools that keep running). On Windows the result of `show` waits
+until the user opens the launcher.
 
 ### Parameters
 
@@ -256,7 +268,7 @@ order of the keys. Do not reformat or rewrite the file.
 end, list items indented under their key, and the keys in this order, leaving out those that are not needed:
 
 `title`, `enabled`, `keyword`, `params`, `hotkey`, `type`, then the keys of the type (`url` | `app`, `args` | `run`,
-`cwd`, `env`), `help`, `help_run`, `pin`, `icon`, `tags`, `when`
+`cwd`, `env`, `output`), `help`, `help_run`, `pin`, `icon`, `tags`, `when`
 
 - Write each item of `params` as `- name: x`, with `required: true` and then `raw: true` under it only when set. Write a
   multi-line `help` as a block (`help: |`).

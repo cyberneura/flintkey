@@ -156,6 +156,7 @@ pub fn commands() -> Vec<StoredCommand> {
                 icon: None,
                 tags: Vec::new(),
                 os: [].into(),
+                output: None,
                 action: Action::Url {
                     url: format!("{ID_PREFIX}{}", entry.id),
                 },

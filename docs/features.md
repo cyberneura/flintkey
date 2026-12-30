@@ -39,6 +39,17 @@ env:
   GITHUB_TOKEN: op://Private/GitHub/token
 ```
 
+A script can hand back what it prints. `output: copy` puts it on the clipboard and `output: show` shows it in the
+launcher when the script ends. With either, a script that fails shows its error instead of failing in silence.
+
+```yaml
+title: My IP address
+keyword: ip
+type: script
+run: curl -s https://example.com/ip
+output: copy
+```
+
 ## Type a value after the keyword
 
 ![Typing "github flint" shows the help text of the GitHub command](images/parameters.png)

@@ -1209,6 +1209,7 @@ mod tests {
             icon: None,
             tags: vec![],
             os: os.iter().copied().collect(),
+            output: None,
             action: script(run),
         };
         warnings(&command)

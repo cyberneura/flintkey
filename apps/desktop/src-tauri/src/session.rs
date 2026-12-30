@@ -11,7 +11,7 @@ use flintkey_core::send::{self, Handover, SendTo};
 use flintkey_core::settings::Settings;
 use flintkey_core::store::{LoadedCommands, Store, StoredCommand};
 use flintkey_core::usage::{USAGE_FILE, Usage};
-use flintkey_core::{Action, Os, params};
+use flintkey_core::{Action, Os, Output, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -402,6 +402,7 @@ impl Session {
                     icon: None,
                     tags: Vec::new(),
                     os: [].into(),
+                    output: None,
                     action: Action::App {
                         app: installed.path.display().to_string(),
                         args: Vec::new(),
@@ -554,6 +555,12 @@ impl Session {
             }
             destination.handover(typed, params::Shell::of(self.os, shell))
         }))
+    }
+
+    /// The title of command `id`, and what is done with what it prints.
+    pub fn output(&self, id: &str) -> Result<(String, Option<Output>), String> {
+        let command = &self.entry(id)?.command;
+        Ok((command.title.clone(), command.output))
     }
 
     /// The plan for something a destination launches (see [`Session::handover`]).

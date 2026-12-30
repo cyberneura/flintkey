@@ -179,6 +179,7 @@ mod tests {
                 icon: None,
                 tags: vec![],
                 os: [].into(),
+                output: None,
                 action: Action::Url {
                     url: "https://example.com".into(),
                 },

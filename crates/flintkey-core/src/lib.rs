@@ -32,5 +32,5 @@ pub mod usage;
 mod atomic;
 mod document;
 
-pub use command::{Action, Command, Os, Param, parse_command};
+pub use command::{Action, Command, Os, Output, Param, parse_command};
 pub use diagnostic::Diagnostic;

@@ -67,8 +67,21 @@
     modifier: Modifiers;
   }
 
+  /** What a script printed (`output: show`). */
+  interface Output {
+    id: number;
+    /** The command's title. */
+    title: string;
+    /** Empty when it printed nothing. */
+    text: string;
+    /** The whole of it, when `text` had to be cut. */
+    full: string | null;
+  }
+
   interface View extends Refreshed {
     notices: string[];
+    /** What scripts printed since the last time, oldest first. */
+    outputs: Output[];
     config_dir: string;
     /** Background opacity in percent. */
     opacity: number;
@@ -136,6 +149,47 @@
   /** Enter was pressed while a required value was missing. Cleared by typing. */
   let blocked = $state(false);
 
+  /** What scripts printed, newest first, until the window hides. */
+  let outputs = $state<Output[]>([]);
+  /**
+   * Enter copies the newest output rather than running the selected row: it came while nothing was typed, and the
+   * user has neither typed nor moved in the list since. Output that arrives while the launcher is in use must not
+   * change what Enter does.
+   */
+  let outputFirst = $state(false);
+  /** The user has typed or moved in the list since the window appeared. */
+  let used = false;
+  /** The selected row was moved to, in the list for the text typed now. */
+  let moved = false;
+  const copiesOutput = $derived(outputFirst && query === '' && outputs[0]?.text !== undefined && outputs[0].text !== '');
+
+  function copyOutput(output: Output) {
+    invoke('copy_text', { text: output.full ?? output.text, showing });
+  }
+
+  /** Where the pointer was last seen in this showing. */
+  let pointer: { x: number; y: number } | null = null;
+
+  /**
+   * The pointer selects the row under it. The page also gets this event when rows move under a resting pointer (the
+   * window appears, output takes room above them): that is not the user choosing a row. Nor can the first event of a
+   * showing be told from that; a pointer that really moves sends another at once.
+   */
+  function point(event: MouseEvent, index: number) {
+    const last = pointer;
+    pointer = { x: event.screenX, y: event.screenY };
+    if (!last || (last.x === pointer.x && last.y === pointer.y)) return;
+    choose(index);
+  }
+
+  /** The user went to a row: Enter runs it, and it stays selected when the list is read again. */
+  function choose(index: number) {
+    selected = index;
+    outputFirst = false;
+    used = true;
+    moved = true;
+  }
+
   const current = $derived<Row | undefined>(rows[selected]);
 
   interface MenuItem {
@@ -161,7 +215,7 @@
       menu = null;
       return;
     }
-    selected = index;
+    choose(index);
     const items: MenuItem[] = [
       { label: 'Run', key: '↵', act: () => run(row) },
       {
@@ -175,7 +229,7 @@
     menu = { x: event.clientX, y: event.clientY, items, active: -1 };
   }
 
-  function choose(item: MenuItem) {
+  function pick(item: MenuItem) {
     menu = null;
     item.act();
   }
@@ -243,9 +297,14 @@
 
   // The list and the showing number come from the same response. Stale responses are dropped whole,
   // so the number never goes stale on its own.
-  const results = latestOnly<{ rows: Row[]; showing?: number }>((found) => {
+  const results = latestOnly<{ rows: Row[]; showing?: number; again?: boolean }>((found) => {
+    // The list for the same text was read again (something arrived, the files changed): the user's choice stays.
+    const chosen = found.again && moved ? rows[selected]?.id : undefined;
     rows = found.rows;
-    selected = 0;
+    selected = Math.max(
+      0,
+      rows.findIndex((row) => row.id === chosen),
+    );
     if (found.showing !== undefined) {
       showing = found.showing;
     }
@@ -261,15 +320,25 @@
     return element === input ? 'input' : (element?.tagName.toLowerCase() ?? 'none');
   };
 
+  let timesHidden = 0;
+
   async function openSession() {
     // Focus before anything is fetched: a key pressed before the input has focus is lost, and the list may take
     // a moment (the files are read after the window appears).
     input?.focus();
     // This can be called for a notice while the window is open. Fetch the list for the text already typed.
+    const hidden = timesHidden;
     const view = invoke<View>('open_session', { query });
-    results.start(view.then((opened) => ({ rows: opened.rows, showing: opened.showing })));
+    results.start(view.then((opened) => ({ rows: opened.rows, showing: opened.showing, again: true })));
     const opened = await view;
-    notices = opened.notices;
+    // Added to those of this showing: a failure must not go because something else has news.
+    notices = [...notices, ...opened.notices];
+    // Not after the window was hidden (the app keeps them for the next showing), and not an older, shorter answer.
+    if (hidden === timesHidden && opened.outputs.length > outputs.length) {
+      outputs = [...opened.outputs].reverse();
+      outputFirst = query === '' && !used;
+      invoke('outputs_shown', { last: outputs[0].id }).catch(() => {});
+    }
     configProblems = opened.problems;
     configDir = opened.config_dir;
     opacity = opened.opacity;
@@ -333,7 +402,7 @@
   /** The commands and apps were loaded again: search for the text typed so far in the new list. */
   async function refresh() {
     const refreshed = invoke<Refreshed>('refresh', { query });
-    results.start(refreshed.then((found) => ({ rows: found.rows })));
+    results.start(refreshed.then((found) => ({ rows: found.rows, again: true })));
     const found = await refreshed;
     configProblems = found.problems;
     applyTranslateSettings(found.translate);
@@ -430,7 +499,7 @@
         } else if (action.kind === 'close') {
           menu = null;
         } else if (!event.repeat) {
-          choose(menu.items[action.index]);
+          pick(menu.items[action.index]);
         }
         return;
       }
@@ -475,6 +544,8 @@
     if (intent === 'run' && shownTranslation?.result) {
       // A translation is shown for the text typed: Enter copies it.
       invoke('copy_text', { text: shownTranslation.result.translation, showing });
+    } else if (intent === 'run' && copiesOutput) {
+      copyOutput(outputs[0]);
     } else if (intent === 'run') {
       runSelected();
     } else if (intent === 'hide') {
@@ -482,7 +553,7 @@
     } else if (intent === 'settings') {
       invoke('open_settings');
     } else {
-      selected = moveSelection(selected, rows.length, intent === 'next' ? 1 : -1);
+      if (rows.length > 0) choose(moveSelection(selected, rows.length, intent === 'next' ? 1 : -1));
     }
   }
 
@@ -545,6 +616,13 @@
         showing = 0;
         query = '';
         blocked = false;
+        outputs = [];
+        outputFirst = false;
+        used = false;
+        moved = false;
+        pointer = null;
+        notices = [];
+        timesHidden += 1;
         releaseModifiers();
         translation = null;
         translations += 1;
@@ -595,6 +673,9 @@
         bind:value={query}
         oninput={(event) => {
           blocked = false;
+          outputFirst = false;
+          used = true;
+          moved = false;
           search(event.currentTarget.value);
         }}
         oncompositionstart={() => (composing = true)}
@@ -666,6 +747,36 @@
       </div>
     {/if}
 
+    {#if outputs.length > 0}
+      <div
+        data-annotate="outputs"
+        class="max-h-64 shrink-0 overflow-y-auto border-t border-zinc-700 px-5 py-3 text-sm text-zinc-200 select-text"
+      >
+        {#each outputs as output, index}
+          <div data-annotate="output-{index}" class={index > 0 ? 'mt-3 border-t border-zinc-700/60 pt-3' : ''}>
+            <div class="flex items-center gap-3 text-xs text-zinc-500 select-none">
+              <span class="truncate">{output.title}</span>
+              {#if output.text !== ''}
+                <button
+                  type="button"
+                  data-annotate="output-copy-{index}"
+                  class="shrink-0 rounded bg-zinc-700 px-2 py-0.5 text-zinc-200 hover:bg-zinc-600"
+                  onclick={() => copyOutput(output)}
+                >
+                  {index === 0 && copiesOutput ? '↵ Copy' : 'Copy'}
+                </button>
+              {/if}
+            </div>
+            {#if output.text === ''}
+              <p class="mt-1 text-zinc-400">Done. It printed nothing.</p>
+            {:else}
+              <pre class="mt-1 font-mono text-xs whitespace-pre-wrap break-words">{output.text}</pre>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+
     {#if chatSettings && chatModifierHeld && query.trim() !== ''}
       <div
         data-annotate="chat-hint"
@@ -723,7 +834,7 @@
             class="mx-1 flex cursor-default items-center gap-3 rounded-lg px-4 py-2 {index === selected
               ? 'bg-amber-500/25'
               : ''}"
-            onmousemove={() => (selected = index)}
+            onmousemove={(event) => point(event, index)}
             onclick={() => run(row)}
             oncontextmenu={(event) => openMenu(event, row, index)}
           >
@@ -779,7 +890,8 @@
         class="max-h-24 shrink-0 overflow-y-auto border-t border-red-900 bg-red-950/60 px-5 py-2 text-xs text-red-300 select-text"
       >
         {#each problems as problem}
-          <li>{problem}</li>
+          <!-- A script's error can have several lines. -->
+          <li class="whitespace-pre-wrap">{problem}</li>
         {/each}
       </ul>
     {/if}
@@ -819,7 +931,7 @@
             ? 'bg-amber-500/25'
             : ''}"
           onmousemove={() => menu && (menu.active = index)}
-          onclick={() => choose(item)}
+          onclick={() => pick(item)}
         >
           <span>{item.label}</span>
           {#if item.key}

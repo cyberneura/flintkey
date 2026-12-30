@@ -35,7 +35,34 @@ pub struct Command {
     pub tags: Vec<String>,
     /// The OSes this command appears on. Empty means all.
     pub os: BTreeSet<Os>,
+    /// What is done with the output of a `script` command. `None`: it is discarded, and nobody waits for the script.
+    /// Always `None` for the other types.
+    pub output: Option<Output>,
     pub action: Action,
+}
+
+/// What is done with what a script printed, once it has ended (`output`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    /// Shown in the launcher.
+    Show,
+    /// Copied to the clipboard.
+    Copy,
+}
+
+impl Output {
+    pub const ALL: [Output; 2] = [Output::Show, Output::Copy];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Output::Show => "show",
+            Output::Copy => "copy",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Output> {
+        Output::ALL.into_iter().find(|output| output.name() == name)
+    }
 }
 
 /// One value the command takes after its keyword.
@@ -123,13 +150,14 @@ impl Command {
 const TYPE_NAMES: [&str; 4] = ["url", "app", "script", "terminal"];
 
 /// Keys used only by certain `type`s, and the types that accept them.
-pub(crate) const TYPE_KEYS: [(&str, &[&str]); 6] = [
+pub(crate) const TYPE_KEYS: [(&str, &[&str]); 7] = [
     ("url", &["url"]),
     ("app", &["app"]),
     ("args", &["app"]),
     ("run", &["script", "terminal"]),
     ("cwd", &["script", "terminal"]),
     ("env", &["script"]),
+    ("output", &["script"]),
 ];
 
 #[derive(Deserialize)]
@@ -151,6 +179,7 @@ struct RawCommand {
     run: Option<Spanned<String>>,
     cwd: Option<Spanned<String>>,
     env: Option<Spanned<BTreeMap<String, String>>>,
+    output: Option<Spanned<String>>,
     enabled: Option<Spanned<Flag>>,
     pin: Option<Spanned<Flag>>,
     when: Option<RawWhen>,
@@ -456,13 +485,14 @@ pub fn parse_command(source: &str) -> Result<Command, Vec<Diagnostic>> {
     };
 
     if let Some(kind) = kind {
-        let present: [(&str, Option<(u64, u64)>); 6] = [
+        let present: [(&str, Option<(u64, u64)>); 7] = [
             ("url", raw.url.as_ref().map(position)),
             ("app", raw.app.as_ref().map(position)),
             ("args", raw.args.as_ref().map(position)),
             ("run", raw.run.as_ref().map(position)),
             ("cwd", raw.cwd.as_ref().map(position)),
             ("env", raw.env.as_ref().map(position)),
+            ("output", raw.output.as_ref().map(position)),
         ];
         for (key, at) in present {
             let Some((line, column)) = at else { continue };
@@ -541,6 +571,18 @@ pub fn parse_command(source: &str) -> Result<Command, Vec<Diagnostic>> {
         _ => None,
     };
 
+    let output = raw.output.and_then(|name| {
+        let found = Output::from_name(&name.value);
+        // With another type, the key itself is the problem reported above.
+        if found.is_none() && kind == Some("script") {
+            problems.push(problem_at(
+                &name,
+                format!("unknown output `{}` (expected one of: show, copy)", name.value),
+            ));
+        }
+        found
+    });
+
     let mut os = BTreeSet::new();
     if let Some(names) = raw.when.and_then(|when| when.os) {
         for name in &names.value.names {
@@ -603,6 +645,7 @@ pub fn parse_command(source: &str) -> Result<Command, Vec<Diagnostic>> {
             icon,
             tags,
             os,
+            output: output.filter(|_| matches!(action, Action::Script { .. })),
             action,
         }),
         _ => {
@@ -662,6 +705,7 @@ when:
                 icon: None,
                 tags: vec!["blog".into(), "公開".into()],
                 os: [Os::Macos, Os::Windows].into(),
+                output: None,
                 action: Action::Script {
                     run: "fab deploy".into(),
                     cwd: Some("~/workspace/blog".into()),
@@ -739,6 +783,31 @@ when:
         assert_eq!(command.os, [Os::Macos].into());
         assert!(command.applies_to(Os::Macos));
         assert!(!command.applies_to(Os::Windows));
+    }
+
+    #[test]
+    fn output_is_read_for_scripts_only() {
+        // Arrange
+        let script = |line: &str| format!("title: A\ntype: script\nrun: date\n{line}");
+
+        // Act + Assert
+        let output = |line: &str| parse_command(&script(line)).unwrap().output;
+        assert_eq!(output(""), None);
+        assert_eq!(output("output: show\n"), Some(Output::Show));
+        assert_eq!(output("output: copy\n"), Some(Output::Copy));
+        assert_eq!(
+            messages(&script("output: Copy\n")),
+            ["line 4, column 9: unknown output `Copy` (expected one of: show, copy)"]
+        );
+        for rest in ["type: terminal\nrun: date\n", "type: url\nurl: https://example.com\n"] {
+            let kind = &rest[6..rest.find('\n').unwrap()];
+            for value in ["copy", "nonsense"] {
+                assert_eq!(
+                    messages(&format!("title: A\n{rest}output: {value}\n")),
+                    [format!("line 4, column 9: `output` is not used by type `{kind}`")]
+                );
+            }
+        }
     }
 
     #[test]

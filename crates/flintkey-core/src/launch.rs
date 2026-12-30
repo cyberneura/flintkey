@@ -324,13 +324,49 @@ pub fn plan(action: &Action, machine: &Machine) -> Result<Plan, LaunchError> {
 /// Runs the plan without waiting for it to finish.
 ///
 /// Secret references in environment variables are resolved together, once, right before launch.
-/// The resolved values exist only inside this function and are dropped once passed to the child.
+/// The resolved values exist only while this function runs and are dropped once passed to the child.
 /// Resolving can block waiting for 1Password to unlock, so do not call this from the UI thread.
 pub fn execute(plan: &Plan, secrets: &dyn SecretResolver) -> Result<(), LaunchError> {
     let process = match plan {
         Plan::Open { target } => return Ok(open::that_detached(target)?),
         Plan::Spawn(process) => process,
     };
+    let env = resolve_env(process, secrets)?;
+
+    let mut command = Command::new(&process.program);
+    command
+        .args(&process.args)
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(cwd) = &process.cwd {
+        command.current_dir(cwd);
+    }
+    let mut child = command.spawn()?;
+    // The launcher runs for days. A child that is never waited on stays as a zombie.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// `process` with the secret references in its environment replaced by their values, for running it at once and
+/// waiting for it. Keep it no longer than that: until it is dropped it holds the secrets.
+///
+/// Can block like [`execute`].
+pub fn resolve(process: &Process, secrets: &dyn SecretResolver) -> Result<Process, LaunchError> {
+    let env = resolve_env(process, secrets)?;
+    Ok(Process {
+        program: process.program.clone(),
+        args: process.args.clone(),
+        cwd: process.cwd.clone(),
+        env,
+    })
+}
+
+/// The environment variables of `process`, secret references resolved together.
+fn resolve_env(process: &Process, secrets: &dyn SecretResolver) -> Result<Vec<(String, String)>, LaunchError> {
     let references: Vec<String> = process
         .env
         .iter()
@@ -348,29 +384,18 @@ pub fn execute(plan: &Plan, secrets: &dyn SecretResolver) -> Result<(), LaunchEr
         return Err(SecretError::Empty(references[index].clone()).into());
     }
     let mut resolved = resolved.into_iter();
-
-    let mut command = Command::new(&process.program);
-    command
-        .args(&process.args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(cwd) = &process.cwd {
-        command.current_dir(cwd);
-    }
-    for (name, value) in &process.env {
-        if is_reference(value) {
-            command.env(name, resolved.next().expect("one value per reference"));
-        } else {
-            command.env(name, value);
-        }
-    }
-    let mut child = command.spawn()?;
-    // The launcher runs for days. A child that is never waited on stays as a zombie.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    Ok(process
+        .env
+        .iter()
+        .map(|(name, value)| {
+            let value = if is_reference(value) {
+                resolved.next().expect("one value per reference")
+            } else {
+                value.clone()
+            };
+            (name.clone(), value)
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -792,6 +817,34 @@ mod tests {
         );
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(!dir.path().join("out.txt").exists());
+    }
+
+    #[test]
+    fn a_process_to_wait_for_gets_its_secrets_and_nothing_else_changes() {
+        // Arrange
+        let process = Process {
+            program: "tool".into(),
+            args: strings(&["op://Private/A/token"]),
+            cwd: Some("/tmp".into()),
+            env: vec![
+                ("PLAIN".into(), "value".into()),
+                ("TOKEN".into(), "op://Private/A/token".into()),
+            ],
+        };
+
+        // Act
+        let resolved = resolve(&process, &FakeSecrets::default()).unwrap();
+
+        // Assert: an argument is never taken for a reference.
+        assert_eq!(resolved.args, process.args);
+        assert_eq!((&resolved.program, &resolved.cwd), (&process.program, &process.cwd));
+        assert_eq!(
+            resolved.env,
+            [
+                ("PLAIN".to_string(), "value".to_string()),
+                ("TOKEN".to_string(), "value-of(op://Private/A/token)".to_string())
+            ]
+        );
     }
 
     #[cfg(unix)]

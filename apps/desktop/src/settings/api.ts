@@ -147,6 +147,8 @@ export interface CommandForm {
   run: string;
   cwd: string;
   env: [string, string][];
+  /** `show` / `copy`. Empty means the output is discarded. */
+  output: string;
   pin: boolean;
   /** Empty means no icon of its own. */
   icon: string;
@@ -188,6 +190,7 @@ export const emptyCommand = (): CommandForm => ({
   run: '',
   cwd: '',
   env: [],
+  output: '',
   pin: false,
   icon: '',
   tags: [],

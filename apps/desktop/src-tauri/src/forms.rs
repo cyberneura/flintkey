@@ -9,7 +9,7 @@ use flintkey_core::modifier::Modifiers;
 use flintkey_core::send::{self, SendTo, Target};
 use flintkey_core::settings::{self, Display, Settings};
 use flintkey_core::translate::{self, KeySource, QuickTranslate, Translator};
-use flintkey_core::{Action, Command, Os, Param};
+use flintkey_core::{Action, Command, Os, Output, Param};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -313,6 +313,8 @@ pub struct CommandForm {
     /// Environment variables in the order shown. A list rather than a map so that a row being typed
     /// (empty or repeated name) survives until it is saved.
     pub env: Vec<(String, String)>,
+    /// `show` / `copy`. Empty means the output is discarded.
+    pub output: String,
     pub pin: bool,
     /// Empty means no icon of its own.
     pub icon: String,
@@ -345,6 +347,7 @@ impl Default for CommandForm {
             run: String::new(),
             cwd: String::new(),
             env: Vec::new(),
+            output: String::new(),
             pin: false,
             icon: String::new(),
             tags: Vec::new(),
@@ -446,6 +449,10 @@ impl CommandForm {
             help_run: command.help_run.clone().unwrap_or_default(),
             hotkey: command.hotkey.clone().unwrap_or_default(),
             kind: command.action.type_name().to_string(),
+            output: command
+                .output
+                .map(|output| output.name().to_string())
+                .unwrap_or_default(),
             pin: command.pin,
             icon: command.icon.clone().unwrap_or_default(),
             tags: command.tags.clone(),
@@ -513,6 +520,13 @@ impl CommandForm {
             },
             other => return Err(format!("unknown type `{other}`")),
         };
+        // Kept in the form when the type changes, like the fields of the other types, but only a script has it.
+        let output = match (&action, self.output.as_str()) {
+            (Action::Script { .. }, name) if !name.is_empty() => {
+                Some(Output::from_name(name).ok_or_else(|| format!("unknown output `{name}`"))?)
+            }
+            _ => None,
+        };
         let mut os = std::collections::BTreeSet::new();
         for name in &self.os {
             os.insert(Os::from_name(name).ok_or_else(|| format!("unknown os `{name}`"))?);
@@ -538,6 +552,7 @@ impl CommandForm {
             icon: optional(&self.icon),
             tags: list(&self.tags),
             os,
+            output,
             action,
         })
     }
@@ -554,7 +569,7 @@ mod tests {
         let sources = [
             "title: Site\nkeyword: [s, site]\nhotkey: ctrl+alt+cmd+s\ntype: url\nurl: https://example.com\npin: true\ntags: [web]\n",
             "title: Editor\ntype: app\napp: Zed\nargs: [--new, ~/work]\nwhen:\n  os: [macos, linux]\n",
-            "title: Deploy\ntype: script\nrun: |\n  fab deploy\ncwd: ~/blog\nenv:\n  A: op://Private/A/token\n  B: ''\n",
+            "title: Deploy\ntype: script\nrun: |\n  fab deploy\ncwd: ~/blog\nenv:\n  A: op://Private/A/token\n  B: ''\noutput: show\n",
             "title: Logs\ntype: terminal\nrun: tail -f log\ncwd: /var/log\n",
             "title: Off\nenabled: false\ntype: url\nurl: https://example.com\n",
             "title: GitHub\nkeyword: gh\nparams:\n  - name: repo\n    required: true\n  - name: path\n    raw: true\ntype: url\nurl: https://github.com/x/{repo}/{path}\nhelp: |\n  Opens a repository.\n  Path is optional.\nhelp_run: gh repo list x\n",

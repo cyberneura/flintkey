@@ -15,6 +15,13 @@ pub const LIMIT: Duration = Duration::from_secs(5);
 const MAX_LINES: usize = 200;
 const MAX_BYTES: usize = 32 * 1024;
 
+/// How much of each stream is kept while reading, and one byte more, which tells output that was cut ([`was_cut`]).
+pub const MAX_READ: usize = 1024 * 1024;
+
+/// How long the output is still read after the program itself has ended. Only a background job it left running can
+/// hold the output open that long.
+const READ_AFTER_EXIT: Duration = LIMIT;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Help {
     pub text: Option<String>,
@@ -50,18 +57,43 @@ pub fn capture(process: &Process, limit: Duration) -> Result<String, String> {
     Ok(output)
 }
 
-/// What a program run by [`run`] left: its output (each stream up to a few times [`MAX_BYTES`]) and how it ended.
+/// What a program run by [`run`] left: its output (each stream up to [`MAX_READ`]) and how it ended.
 pub struct Ran {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    /// Whether standard output was read to its end. A background job that holds it open, or a read error, leaves only
+    /// what had arrived.
+    pub whole: bool,
     /// `None` when the system reaped the program itself, so its status is not known.
     pub status: Option<ExitStatus>,
 }
 
-/// Runs `process` to its end, for at most `limit`, and returns what it printed. `input` is written to its standard
-/// input, which is then closed; without it the program has no input. `what` names the program in errors. A program
-/// still running at the limit is stopped, with everything it started.
+/// Whether a stream of [`Ran`] had more than was kept.
+pub fn was_cut(stream: &[u8]) -> bool {
+    stream.len() > MAX_READ
+}
+
+/// Runs `process` to its end, for at most `limit`, and returns what it printed ([`start`], then [`Running::finish`]).
 pub fn run(process: &Process, input: Option<Vec<u8>>, limit: Duration, what: &str) -> Result<Ran, String> {
+    start(process, input, what)?.finish(limit, what)
+}
+
+/// A stream of the program being read on another thread: what has arrived, and a channel that says whether the end
+/// was reached once the reading stops.
+type Reading = (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<bool>);
+
+/// A program that has started. Its output is being read.
+pub struct Running {
+    child: std::process::Child,
+    started: Instant,
+    stdout: Reading,
+    stderr: Reading,
+}
+
+/// Starts `process`. `input` is written to its standard input, which is then closed; without it the program has no
+/// input. `what` names the program in errors. `process` is not needed afterwards: a caller whose environment holds
+/// secrets can drop it.
+pub fn start(process: &Process, input: Option<Vec<u8>>, what: &str) -> Result<Running, String> {
     let mut command = Command::new(&process.program);
     command
         .args(&process.args)
@@ -87,6 +119,7 @@ pub fn run(process: &Process, input: Option<Vec<u8>>, limit: Duration, what: &st
     let mut child = command
         .spawn()
         .map_err(|error| format!("{what} could not start: {error}"))?;
+    let started = Instant::now();
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         // Written on another thread: a program that answers before reading all its input would otherwise wait on
         // us while we wait on it. A write error only means it stopped reading.
@@ -95,72 +128,104 @@ pub fn run(process: &Process, input: Option<Vec<u8>>, limit: Duration, what: &st
         });
     }
     // Read both pipes while waiting: a child that fills a pipe nobody reads would never finish.
-    let reader = |pipe: Option<Box<dyn Read + Send>>| {
+    let reader = |pipe: Option<Box<dyn Read + Send>>| -> Reading {
         let read = Arc::new(Mutex::new(Vec::new()));
-        let (done, finished) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel();
         let filling = Arc::clone(&read);
         std::thread::spawn(move || {
             let Some(mut pipe) = pipe else { return };
             let mut chunk = [0u8; 8192];
-            while let Ok(count @ 1..) = pipe.read(&mut chunk) {
-                let mut bytes = filling.lock().unwrap();
-                if bytes.len() < 4 * MAX_BYTES {
-                    bytes.extend_from_slice(&chunk[..count]);
+            let whole = loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break true,
+                    Ok(count) => {
+                        let mut bytes = filling.lock().unwrap();
+                        let room = (MAX_READ + 1).saturating_sub(bytes.len());
+                        bytes.extend_from_slice(&chunk[..count.min(room)]);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break false,
                 }
-            }
-            drop(done);
+            };
+            let _ = done.send(whole);
         });
         (read, finished)
     };
     let stdout = reader(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
     let stderr = reader(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
-    let started = Instant::now();
-    // Signals go to process ids. When the system reaps children by itself, the command's id may be free (and reused)
-    // by the time a signal is sent, so then none is sent.
-    let mut can_signal = !reaped_by_the_system();
-    loop {
-        match has_exited(&mut child) {
-            Ok(Exit::Exited) => break,
-            Ok(Exit::Gone) => {
-                can_signal = false;
-                break;
-            }
-            Ok(Exit::Running) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
-            Ok(Exit::Running) => {
-                if can_signal {
-                    stop_tree(&mut child);
-                    let _ = child.wait();
+    Ok(Running {
+        child,
+        started,
+        stdout,
+        stderr,
+    })
+}
+
+impl Running {
+    /// Waits for the program's end, for at most `limit` since it started, and returns what it printed. A program still
+    /// running at the limit is stopped, with everything it started.
+    pub fn finish(self, limit: Duration, what: &str) -> Result<Ran, String> {
+        let Running {
+            mut child,
+            started,
+            stdout,
+            stderr,
+        } = self;
+        // Signals go to process ids. When the system reaps children by itself, the command's id may be free (and reused)
+        // by the time a signal is sent, so then none is sent.
+        let mut can_signal = !reaped_by_the_system();
+        loop {
+            match has_exited(&mut child) {
+                Ok(Exit::Exited) => break,
+                Ok(Exit::Gone) => {
+                    can_signal = false;
+                    break;
                 }
-                return Err(format!("{what} did not finish within {} seconds", limit.as_secs()));
-            }
-            Err(error) => {
-                if can_signal {
-                    stop_tree(&mut child);
-                    let _ = child.wait();
+                Ok(Exit::Running) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+                Ok(Exit::Running) => {
+                    if can_signal {
+                        stop_tree(&mut child);
+                        let _ = child.wait();
+                    }
+                    return Err(format!("{what} did not finish within {} seconds", limit.as_secs()));
                 }
-                return Err(format!("{what} could not be waited for: {error}"));
+                Err(error) => {
+                    if can_signal {
+                        stop_tree(&mut child);
+                        let _ = child.wait();
+                    }
+                    return Err(format!("{what} could not be waited for: {error}"));
+                }
             }
         }
+        // A background job the command left running keeps the pipes open, so the reads may never end: wait only for
+        // what is left of the limit, and not for long, then take what has arrived.
+        let deadline = (started + limit).min(Instant::now() + READ_AFTER_EXIT);
+        let collect = |(read, finished): Reading| {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(100));
+            let whole = finished.recv_timeout(left).unwrap_or(false);
+            (std::mem::take(&mut *read.lock().unwrap()), whole)
+        };
+        let (stdout, whole) = collect(stdout);
+        let (stderr, _) = collect(stderr);
+        // The program only prints, so whatever it left running in its group is stopped; that also closes the pipes and
+        // ends the reading threads. The command is reaped only after this, which keeps the group's id from being reused.
+        // Its status is unknown when the system has already reaped it.
+        let status = if can_signal {
+            stop_group(child.id());
+            child.wait().ok()
+        } else {
+            None
+        };
+        Ok(Ran {
+            stdout,
+            stderr,
+            whole,
+            status,
+        })
     }
-    // A background job the command left running keeps the pipes open, so the reads may never end: wait only for
-    // what is left of the limit, then take what has arrived.
-    let collect = |(read, finished): (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>)| {
-        let left = limit.saturating_sub(started.elapsed()).max(Duration::from_millis(100));
-        let _ = finished.recv_timeout(left);
-        std::mem::take(&mut *read.lock().unwrap())
-    };
-    let stdout = collect(stdout);
-    let stderr = collect(stderr);
-    // The program only prints, so whatever it left running in its group is stopped; that also closes the pipes and
-    // ends the reading threads. The command is reaped only after this, which keeps the group's id from being reused.
-    // Its status is unknown when the system has already reaped it.
-    let status = if can_signal {
-        stop_group(child.id());
-        child.wait().ok()
-    } else {
-        None
-    };
-    Ok(Ran { stdout, stderr, status })
 }
 
 /// Stops the command and, on Unix, everything it started. Windows finds a process's children by the parent id it
@@ -253,9 +318,8 @@ fn stop_group(id: u32) {
 #[cfg(windows)]
 fn stop_group(_id: u32) {}
 
-/// Text fit to show: terminal colors and cursor moves removed, overstrike (`b\bb` in man pages) undone, and cut to
-/// [`MAX_LINES`] lines and [`MAX_BYTES`] bytes.
-pub fn clean(raw: &[u8]) -> String {
+/// The text a terminal would be left with: colors and cursor moves removed, overstrike (`b\bb` in man pages) undone.
+pub fn plain(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
     let mut out = String::new();
     let mut chars = text.chars().peekable();
@@ -293,7 +357,17 @@ pub fn clean(raw: &[u8]) -> String {
             c => out.push(c),
         }
     }
-    let mut lines: Vec<&str> = out.trim_end().lines().collect();
+    out
+}
+
+/// [`plain`] text, cut to show.
+pub fn clean(raw: &[u8]) -> String {
+    shorten(&plain(raw))
+}
+
+/// `text` cut to [`MAX_LINES`] lines and [`MAX_BYTES`] bytes.
+pub fn shorten(text: &str) -> String {
+    let mut lines: Vec<&str> = text.trim_end().lines().collect();
     let mut cut = lines.len() > MAX_LINES;
     lines.truncate(MAX_LINES);
     let mut text = lines.join("\n");
@@ -454,6 +528,33 @@ mod tests {
         // Assert
         assert_eq!(result, Ok("ready".to_string()));
         assert!(gone(job_id(&file)), "the job is still running");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_job_holding_the_output_open_is_not_waited_for_until_a_long_limit() {
+        // Act
+        let started = Instant::now();
+        let ran = run(&sh("echo ready; sleep 60 &"), None, Duration::from_secs(600), "it").unwrap();
+
+        // Assert
+        assert_eq!(ran.stdout, b"ready\n");
+        assert!(started.elapsed() < READ_AFTER_EXIT + Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_past_what_is_kept_is_told_apart_from_output_that_fits() {
+        // Arrange
+        let print = |bytes: usize| sh(&format!("head -c {bytes} /dev/zero"));
+
+        // Act
+        let fits = run(&print(MAX_READ), None, LIMIT, "it").unwrap();
+        let more = run(&print(3 * MAX_READ), None, LIMIT, "it").unwrap();
+
+        // Assert
+        assert_eq!((fits.stdout.len(), was_cut(&fits.stdout)), (MAX_READ, false));
+        assert!(was_cut(&more.stdout));
     }
 
     #[cfg(unix)]

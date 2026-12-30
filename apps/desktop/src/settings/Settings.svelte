@@ -62,7 +62,7 @@
       changedKey++;
       settings.changedOnDisk();
     });
-    const failed = listen<string>('settings-try-failed', (event) => commandsPane?.showTryFailure(event.payload));
+    const failed = listen<{ id: string; message: string }>('settings-try-failed', (event) => commandsPane?.showTryFailure(event.payload));
     return () => {
       shown.then((stop) => stop());
       changed.then((stop) => stop());

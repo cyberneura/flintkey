@@ -14,6 +14,7 @@ mod help;
 mod hotkeys;
 mod icons;
 mod login;
+mod output;
 #[cfg(target_os = "macos")]
 mod panel;
 mod placement;
@@ -28,13 +29,13 @@ mod translating;
 mod update;
 mod watch;
 
-use flintkey_core::Os;
 use flintkey_core::builtin;
 use flintkey_core::calc;
-use flintkey_core::launch::{self, Plan};
+use flintkey_core::launch::{self, Plan, Process};
 use flintkey_core::paths;
 use flintkey_core::secrets::OnePassword;
 use flintkey_core::send::Handover;
+use flintkey_core::{Os, Output};
 use hotkeys::{Registered, Target};
 use placement::{Monitor, Position, Rect};
 use serde::Serialize;
@@ -95,6 +96,9 @@ struct AppState {
     /// Whether the window could be turned into a panel that receives keyboard input.
     #[cfg(target_os = "macos")]
     panel: AtomicBool,
+    /// Output of scripts (`output: show`), oldest first, until a showing in which the page showed it ends. Kept in
+    /// memory only.
+    outputs: Mutex<output::Waiting>,
     /// A quick translation that finished while the window was hidden (by 1Password's prompt taking the focus).
     /// Handed to the page once, when the window appears for it.
     translated: Mutex<Option<Translated>>,
@@ -139,6 +143,8 @@ struct View {
     rows: Vec<Row>,
     /// Failures that happened while the window was hidden. Handed over once.
     notices: Vec<String>,
+    /// What scripts printed since the last time, oldest first. Handed over once.
+    outputs: Vec<output::Shown>,
     problems: Vec<String>,
     config_dir: String,
     /// `window.opacity` from the settings, in percent.
@@ -256,6 +262,7 @@ fn send_views(session: &Session) -> Vec<SendView> {
 #[tauri::command(async)]
 fn open_session(state: State<'_, AppState>, query: String) -> View {
     let notices = std::mem::take(&mut *state.notices.lock().unwrap());
+    let outputs = state.outputs.lock().unwrap().all();
     let Refreshed {
         rows,
         problems,
@@ -270,6 +277,7 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
     View {
         rows,
         notices,
+        outputs,
         problems,
         config_dir,
         opacity,
@@ -279,6 +287,12 @@ fn open_session(state: State<'_, AppState>, query: String) -> View {
         chat,
         send_to,
     }
+}
+
+/// The page shows output `last` and those before it: they can go once the window hides.
+#[tauri::command(async)]
+fn outputs_shown(state: State<'_, AppState>, last: u64) {
+    state.outputs.lock().unwrap().seen(last);
 }
 
 #[tauri::command(async)]
@@ -366,8 +380,8 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, que
         });
         return Ok(());
     }
-    let plan = match plan_command(&state, &id, &query) {
-        Ok(plan) => plan,
+    let job = match plan_command(&state, &id, &query) {
+        Ok(job) => job,
         Err(message) => {
             // Keep the window open so the user can pick another command.
             state.showing.lock().unwrap().release(showing);
@@ -376,7 +390,7 @@ fn run(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, que
     };
     hide_launcher(&app);
 
-    std::thread::spawn(move || execute_and_record(&app, &id, &plan));
+    std::thread::spawn(move || execute_and_record(&app, &id, &job));
     Ok(())
 }
 
@@ -635,15 +649,22 @@ fn sync_activation_policy(app: &AppHandle) {
     let _ = app;
 }
 
+/// A command about to run.
+struct Job {
+    title: String,
+    plan: Plan,
+    /// What to do with what it prints. `None`: it is started and left alone.
+    output: Option<Output>,
+}
+
 /// `typed` is the launcher's input: the values after the command's keyword are its parameters.
-fn plan_command(state: &AppState, id: &str, typed: &str) -> Result<Plan, String> {
+fn plan_command(state: &AppState, id: &str, typed: &str) -> Result<Job, String> {
     let shell = std::env::var("SHELL").ok();
     let path = std::env::var("PATH").ok();
-    state
-        .session
-        .lock()
-        .unwrap()
-        .plan(id, typed, shell.as_deref(), path.as_deref())
+    let session = state.session.lock().unwrap();
+    let plan = session.plan(id, typed, shell.as_deref(), path.as_deref())?;
+    let (title, output) = session.output(id)?;
+    Ok(Job { title, plan, output })
 }
 
 /// The help of command `id`, running its `help_run` the first time since the files were read. Runs on a thread of
@@ -676,17 +697,61 @@ async fn help(app: AppHandle, id: String) -> Result<Option<help::Help>, String> 
 }
 
 /// Executes the plan and records the use. Failures are shown as notices. May wait for 1Password
-/// authentication, so do not call it from the main thread.
-fn execute_and_record(app: &AppHandle, id: &str, plan: &Plan) {
-    let state = app.state::<AppState>();
-    match launch::execute(plan, &OnePassword::locate()) {
-        Ok(()) => {
-            // The command has already started. Do not bother the user over a failure to record it.
-            if let Err(error) = state.session.lock().unwrap().record_use(id) {
-                eprintln!("could not record the use of `{id}`: {error}");
-            }
+/// authentication and, with `output`, for the script to end, so give it a thread of its own.
+fn execute_and_record(app: &AppHandle, id: &str, job: &Job) {
+    let record = || {
+        // Do not bother the user over a failure to record it.
+        if let Err(error) = app.state::<AppState>().session.lock().unwrap().record_use(id) {
+            eprintln!("could not record the use of `{id}`: {error}");
         }
+    };
+    if let (Some(output), Plan::Spawn(process)) = (job.output, &job.plan) {
+        match launch::resolve(process, &OnePassword::locate()) {
+            Ok(process) => {
+                if let Err(message) = deliver(app, id, &job.title, output, process, record) {
+                    notify(app, message);
+                }
+            }
+            Err(error) => notify(app, format!("`{id}` did not start: {error}")),
+        }
+        return;
+    }
+    match launch::execute(&job.plan, &OnePassword::locate()) {
+        // The command has already started.
+        Ok(()) => record(),
         Err(error) => notify(app, format!("`{id}` did not start: {error}")),
+    }
+}
+
+/// Runs a script to its end and does with its output what `output` says. `process` holds the values of the secrets it
+/// uses, and is dropped as soon as the script has started; `started` is called then. What it printed is neither logged
+/// nor written to disk. An error says why there is nothing, for the user.
+fn deliver(
+    app: &AppHandle,
+    id: &str,
+    title: &str,
+    output: Output,
+    process: Process,
+    started: impl FnOnce() + Send,
+) -> Result<(), String> {
+    let what = format!("`{id}`");
+    let running = help::start(&process, None, &what)?;
+    drop(process);
+    // On another thread: it may wait for a lock or the disk, and the script's time limit must be watched meanwhile.
+    let ran = std::thread::scope(|scope| {
+        scope.spawn(started);
+        running.finish(output::LIMIT, &what)
+    })?;
+    match output::finish(output, title, &ran).map_err(|reason| format!("`{id}` {reason}"))? {
+        output::Finished::Show(shown) => {
+            app.state::<AppState>().outputs.lock().unwrap().add(shown);
+            // Like a notice: the user may be typing in another app by now.
+            show_launcher(app, Focus::Leave);
+            Ok(())
+        }
+        output::Finished::Copy(text) => {
+            clipboard::copy(&text).map_err(|error| format!("Could not copy the output of `{id}`: {error}"))
+        }
     }
 }
 
@@ -710,7 +775,7 @@ fn fire(app: &AppHandle, shortcut: Shortcut) {
         Some(Target::Launcher) => toggle_launcher(app),
         // A hotkey types nothing: optional parameters are empty (a required one rules out a hotkey).
         Some(Target::Command(id)) => match plan_command(&state, &id, "") {
-            Ok(plan) => execute_and_record(app, &id, &plan),
+            Ok(job) => execute_and_record(app, &id, &job),
             Err(message) => notify(app, format!("hotkey for `{id}`: {message}")),
         },
         None => {}
@@ -1053,6 +1118,7 @@ fn hide_window(app: &AppHandle) {
         return;
     }
     let _ = window.hide();
+    state.outputs.lock().unwrap().drop_seen();
     diag::log("hidden");
     // Without the panel, Flintkey is the frontmost app. Hiding the window alone does not return
     // keyboard input to the previous app.
@@ -1267,6 +1333,7 @@ fn main() -> ExitCode {
         )),
         hotkeys: Mutex::new(Registry::default()),
         notices: Mutex::new(Vec::new()),
+        outputs: Mutex::default(),
         showing: Mutex::new(Showing::default()),
         icons: icons::Icons::new(state_dir.join("icon-cache"), config_dir.clone()),
         has_key: AtomicBool::new(false),
@@ -1333,6 +1400,7 @@ fn main() -> ExitCode {
             focus_log,
             focus_log_enabled,
             open_session,
+            outputs_shown,
             refresh,
             search,
             icon,
