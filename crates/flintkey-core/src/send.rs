@@ -147,6 +147,7 @@ impl SendTo {
             icon: None,
             tags: Vec::new(),
             os: [].into(),
+            output: None,
             action: Action::Script {
                 run: run.clone(),
                 cwd: None,

@@ -15,6 +15,13 @@ pub const LIMIT: Duration = Duration::from_secs(5);
 const MAX_LINES: usize = 200;
 const MAX_BYTES: usize = 32 * 1024;
 
+/// How much of each stream is kept while reading, and one byte more, which tells output that was cut ([`was_cut`]).
+pub const MAX_READ: usize = 1024 * 1024;
+
+/// How long the output is still read after the program itself has ended. Only a background job it left running can
+/// hold the output open that long.
+const READ_AFTER_EXIT: Duration = LIMIT;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Help {
     pub text: Option<String>,
@@ -50,12 +57,17 @@ pub fn capture(process: &Process, limit: Duration) -> Result<String, String> {
     Ok(output)
 }
 
-/// What a program run by [`run`] left: its output (each stream up to a few times [`MAX_BYTES`]) and how it ended.
+/// What a program run by [`run`] left: its output (each stream up to [`MAX_READ`]) and how it ended.
 pub struct Ran {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     /// `None` when the system reaped the program itself, so its status is not known.
     pub status: Option<ExitStatus>,
+}
+
+/// Whether a stream of [`Ran`] had more than was kept.
+pub fn was_cut(stream: &[u8]) -> bool {
+    stream.len() > MAX_READ
 }
 
 /// Runs `process` to its end, for at most `limit`, and returns what it printed. `input` is written to its standard
@@ -104,9 +116,8 @@ pub fn run(process: &Process, input: Option<Vec<u8>>, limit: Duration, what: &st
             let mut chunk = [0u8; 8192];
             while let Ok(count @ 1..) = pipe.read(&mut chunk) {
                 let mut bytes = filling.lock().unwrap();
-                if bytes.len() < 4 * MAX_BYTES {
-                    bytes.extend_from_slice(&chunk[..count]);
-                }
+                let room = (MAX_READ + 1).saturating_sub(bytes.len());
+                bytes.extend_from_slice(&chunk[..count.min(room)]);
             }
             drop(done);
         });
@@ -143,9 +154,12 @@ pub fn run(process: &Process, input: Option<Vec<u8>>, limit: Duration, what: &st
         }
     }
     // A background job the command left running keeps the pipes open, so the reads may never end: wait only for
-    // what is left of the limit, then take what has arrived.
+    // what is left of the limit, and not for long, then take what has arrived.
+    let deadline = (started + limit).min(Instant::now() + READ_AFTER_EXIT);
     let collect = |(read, finished): (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>)| {
-        let left = limit.saturating_sub(started.elapsed()).max(Duration::from_millis(100));
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(100));
         let _ = finished.recv_timeout(left);
         std::mem::take(&mut *read.lock().unwrap())
     };
@@ -253,9 +267,8 @@ fn stop_group(id: u32) {
 #[cfg(windows)]
 fn stop_group(_id: u32) {}
 
-/// Text fit to show: terminal colors and cursor moves removed, overstrike (`b\bb` in man pages) undone, and cut to
-/// [`MAX_LINES`] lines and [`MAX_BYTES`] bytes.
-pub fn clean(raw: &[u8]) -> String {
+/// The text a terminal would be left with: colors and cursor moves removed, overstrike (`b\bb` in man pages) undone.
+pub fn plain(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
     let mut out = String::new();
     let mut chars = text.chars().peekable();
@@ -293,6 +306,12 @@ pub fn clean(raw: &[u8]) -> String {
             c => out.push(c),
         }
     }
+    out
+}
+
+/// [`plain`] text cut to [`MAX_LINES`] lines and [`MAX_BYTES`] bytes, to show.
+pub fn clean(raw: &[u8]) -> String {
+    let out = plain(raw);
     let mut lines: Vec<&str> = out.trim_end().lines().collect();
     let mut cut = lines.len() > MAX_LINES;
     lines.truncate(MAX_LINES);
@@ -454,6 +473,33 @@ mod tests {
         // Assert
         assert_eq!(result, Ok("ready".to_string()));
         assert!(gone(job_id(&file)), "the job is still running");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_job_holding_the_output_open_is_not_waited_for_until_a_long_limit() {
+        // Act
+        let started = Instant::now();
+        let ran = run(&sh("echo ready; sleep 60 &"), None, Duration::from_secs(600), "it").unwrap();
+
+        // Assert
+        assert_eq!(ran.stdout, b"ready\n");
+        assert!(started.elapsed() < READ_AFTER_EXIT + Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_past_what_is_kept_is_told_apart_from_output_that_fits() {
+        // Arrange
+        let print = |bytes: usize| sh(&format!("head -c {bytes} /dev/zero"));
+
+        // Act
+        let fits = run(&print(MAX_READ), None, LIMIT, "it").unwrap();
+        let more = run(&print(3 * MAX_READ), None, LIMIT, "it").unwrap();
+
+        // Assert
+        assert_eq!((fits.stdout.len(), was_cut(&fits.stdout)), (MAX_READ, false));
+        assert!(was_cut(&more.stdout));
     }
 
     #[cfg(unix)]

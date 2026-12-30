@@ -67,8 +67,20 @@
     modifier: Modifiers;
   }
 
+  /** What a script printed (`output: show`). */
+  interface Output {
+    /** The command's title. */
+    title: string;
+    /** Empty when it printed nothing. */
+    text: string;
+    /** The whole of it, when `text` had to be cut. */
+    full: string | null;
+  }
+
   interface View extends Refreshed {
     notices: string[];
+    /** What scripts printed since the last time, oldest first. */
+    outputs: Output[];
     config_dir: string;
     /** Background opacity in percent. */
     opacity: number;
@@ -135,6 +147,20 @@
   let composing = $state(false);
   /** Enter was pressed while a required value was missing. Cleared by typing. */
   let blocked = $state(false);
+
+  /** What scripts printed, newest first, until the window hides. */
+  let outputs = $state<Output[]>([]);
+  /**
+   * Enter copies the newest output rather than running the selected row: it came while nothing was typed, and the
+   * user has neither typed nor moved in the list since. Output that arrives while the launcher is in use must not
+   * change what Enter does.
+   */
+  let outputFirst = $state(false);
+  const copiesOutput = $derived(outputFirst && query === '' && outputs[0]?.text !== undefined && outputs[0].text !== '');
+
+  function copyOutput(output: Output) {
+    invoke('copy_text', { text: output.full ?? output.text, showing });
+  }
 
   const current = $derived<Row | undefined>(rows[selected]);
 
@@ -270,6 +296,10 @@
     results.start(view.then((opened) => ({ rows: opened.rows, showing: opened.showing })));
     const opened = await view;
     notices = opened.notices;
+    if (opened.outputs.length > 0) {
+      outputs = [...opened.outputs].reverse().concat(outputs);
+      outputFirst = query === '';
+    }
     configProblems = opened.problems;
     configDir = opened.config_dir;
     opacity = opened.opacity;
@@ -475,6 +505,8 @@
     if (intent === 'run' && shownTranslation?.result) {
       // A translation is shown for the text typed: Enter copies it.
       invoke('copy_text', { text: shownTranslation.result.translation, showing });
+    } else if (intent === 'run' && copiesOutput) {
+      copyOutput(outputs[0]);
     } else if (intent === 'run') {
       runSelected();
     } else if (intent === 'hide') {
@@ -482,6 +514,7 @@
     } else if (intent === 'settings') {
       invoke('open_settings');
     } else {
+      outputFirst = false;
       selected = moveSelection(selected, rows.length, intent === 'next' ? 1 : -1);
     }
   }
@@ -545,6 +578,8 @@
         showing = 0;
         query = '';
         blocked = false;
+        outputs = [];
+        outputFirst = false;
         releaseModifiers();
         translation = null;
         translations += 1;
@@ -595,6 +630,7 @@
         bind:value={query}
         oninput={(event) => {
           blocked = false;
+          outputFirst = false;
           search(event.currentTarget.value);
         }}
         oncompositionstart={() => (composing = true)}
@@ -663,6 +699,36 @@
             {key} Quick translate ({direction(query, translateSettings.languages)})
           </p>
         {/if}
+      </div>
+    {/if}
+
+    {#if outputs.length > 0}
+      <div
+        data-annotate="outputs"
+        class="max-h-64 shrink-0 overflow-y-auto border-t border-zinc-700 px-5 py-3 text-sm text-zinc-200 select-text"
+      >
+        {#each outputs as output, index}
+          <div data-annotate="output-{index}" class={index > 0 ? 'mt-3 border-t border-zinc-700/60 pt-3' : ''}>
+            <div class="flex items-center gap-3 text-xs text-zinc-500 select-none">
+              <span class="truncate">{output.title}</span>
+              {#if output.text !== ''}
+                <button
+                  type="button"
+                  data-annotate="output-copy-{index}"
+                  class="shrink-0 rounded bg-zinc-700 px-2 py-0.5 text-zinc-200 hover:bg-zinc-600"
+                  onclick={() => copyOutput(output)}
+                >
+                  {index === 0 && copiesOutput ? '↵ Copy' : 'Copy'}
+                </button>
+              {/if}
+            </div>
+            {#if output.text === ''}
+              <p class="mt-1 text-zinc-400">Done. It printed nothing.</p>
+            {:else}
+              <pre class="mt-1 font-mono text-xs whitespace-pre-wrap break-words">{output.text}</pre>
+            {/if}
+          </div>
+        {/each}
       </div>
     {/if}
 
@@ -779,7 +845,8 @@
         class="max-h-24 shrink-0 overflow-y-auto border-t border-red-900 bg-red-950/60 px-5 py-2 text-xs text-red-300 select-text"
       >
         {#each problems as problem}
-          <li>{problem}</li>
+          <!-- A script's error can have several lines. -->
+          <li class="whitespace-pre-wrap">{problem}</li>
         {/each}
       </ul>
     {/if}

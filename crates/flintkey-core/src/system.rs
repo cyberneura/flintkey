@@ -258,6 +258,7 @@ fn entry(id: &str, title: &str, keywords: &[&str], action: Action) -> StoredComm
             icon: None,
             tags: Vec::new(),
             os: [].into(),
+            output: None,
             action,
         },
     }

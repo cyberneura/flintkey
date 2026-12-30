@@ -299,6 +299,7 @@ pub fn convert(workflows: &[Workflow]) -> Conversion {
                 } else {
                     [].into()
                 },
+                output: None,
                 action: draft.action,
             },
             origin: format!("{}: {}", workflow.name, draft.trigger_label),
@@ -865,6 +866,7 @@ mod tests {
                     icon: None,
                     tags: vec!["Work/URLs".into()],
                     os: [].into(),
+                    output: None,
                     action: Action::Url {
                         url: "https://tickets.example.com/".into()
                     },

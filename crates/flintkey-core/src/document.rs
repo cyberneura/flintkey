@@ -75,6 +75,9 @@ fn fields(command: &Command) -> Fields {
             if !env.is_empty() {
                 out.push(("env", Node::Map(env.clone())));
             }
+            if let Some(output) = command.output {
+                out.push(("output", Node::Text(output.name().to_string())));
+            }
         }
         Action::Terminal { run, cwd } => {
             out.push(("run", Node::Text(run.clone())));
@@ -546,7 +549,7 @@ fn to_yaml(node: &Node) -> YamlValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::Os;
+    use crate::command::{Os, Output};
 
     const HAND_WRITTEN: &str = "\
 # Deploy the blog. Written by hand.
@@ -599,6 +602,7 @@ env:
             icon: None,
             tags: vec![],
             os: [].into(),
+            output: None,
             action: Action::Script {
                 run: run.into(),
                 cwd: Some("~/workspace/blog".into()),
@@ -634,6 +638,7 @@ env:
             icon: None,
             tags: vec![],
             os: [Os::Macos, Os::Windows].into(),
+            output: None,
             action: Action::Script {
                 run: "fab deploy".into(),
                 cwd: Some("~/workspace/blog".into()),
@@ -679,6 +684,7 @@ when:
             icon: None,
             tags: vec!["個人/コマンド".into()],
             os: [Os::Macos].into(),
+            output: None,
             action: Action::App {
                 app: "/Applications/Clock.app".into(),
                 args: vec![],
@@ -725,6 +731,7 @@ when:
             icon: None,
             tags: words,
             os: [].into(),
+            output: None,
             action: Action::Url {
                 url: "https://example.com".into(),
             },
@@ -838,6 +845,7 @@ when:
                 icon: None,
                 tags: vec![],
                 os: [].into(),
+                output: None,
                 action: Action::Script {
                     run: text.into(),
                     cwd: Some(text.into()),
@@ -891,6 +899,7 @@ when:
                 icon: None,
                 tags: vec![],
                 os: [Os::Linux].into(),
+                output: None,
                 action,
             };
 
@@ -900,6 +909,37 @@ when:
             // Assert
             assert_eq!(parse_command(&rendered), Ok(command), "rendered as:\n{rendered}");
         }
+    }
+
+    #[test]
+    fn output_is_written_after_the_scripts_other_keys_and_removed_when_discarded() {
+        // Arrange
+        let mut command = script("date");
+        command.output = Some(Output::Copy);
+
+        // Act
+        let rendered = render(&command);
+        let shown = update(
+            &rendered,
+            &Command {
+                output: Some(Output::Show),
+                ..command.clone()
+            },
+        );
+        let discarded = update(
+            &rendered,
+            &Command {
+                output: None,
+                ..command.clone()
+            },
+        );
+
+        // Assert
+        assert!(rendered.ends_with("\noutput: copy\n"), "{rendered}");
+        assert_eq!(parse_command(&rendered), Ok(command));
+        assert_eq!(shown.text, rendered.replace("copy", "show"));
+        assert_eq!(discarded.text, rendered.replace("output: copy\n", ""));
+        assert!(shown.kept_formatting && discarded.kept_formatting);
     }
 
     #[test]
@@ -1272,6 +1312,7 @@ when:
             icon: None,
             tags: vec![],
             os: [].into(),
+            output: None,
             action: Action::Url {
                 url: "https://example.com".into(),
             },
@@ -1314,6 +1355,7 @@ when:
             icon: None,
             tags: vec![],
             os: [].into(),
+            output: None,
             action: Action::Url {
                 url: "https://github.com/example/{repo}/{path}".into(),
             },

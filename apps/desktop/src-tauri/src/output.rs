@@ -1,0 +1,182 @@
+//! What becomes of a script's output (`output` of a `script` command) once the script has ended.
+
+use crate::help::{self, Ran};
+use flintkey_core::Output;
+use serde::Serialize;
+use std::time::Duration;
+
+/// How long a script with `output` may take. Long enough for a deploy; one that waits for something that never comes
+/// (a password, a lock) still ends, and says so.
+pub const LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// Output to show in the launcher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Shown {
+    /// The command's title.
+    pub title: String,
+    /// What to show. Empty when the script printed nothing.
+    pub text: String,
+    /// The whole output, when `text` had to be cut: what copying copies.
+    pub full: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Finished {
+    Show(Shown),
+    Copy(String),
+}
+
+/// What to do with what the script left, or why it counts as failed.
+pub fn finish(output: Output, title: &str, ran: &Ran) -> Result<Finished, String> {
+    if let Some(status) = ran.status
+        && !status.success()
+    {
+        let said = help::clean(&ran.stderr);
+        return Err(if said.trim().is_empty() {
+            format!("failed ({status})")
+        } else {
+            format!("failed ({status}):\n{said}")
+        });
+    }
+    match output {
+        Output::Show => {
+            // Many tools report to standard error even when all went well.
+            let raw = if help::plain(&ran.stdout).trim().is_empty() {
+                &ran.stderr
+            } else {
+                &ran.stdout
+            };
+            let (text, plain) = (help::clean(raw), help::plain(raw));
+            let plain = plain.trim_end();
+            Ok(Finished::Show(Shown {
+                title: title.to_string(),
+                full: (text != plain && !help::was_cut(raw)).then(|| plain.to_string()),
+                text,
+            }))
+        }
+        Output::Copy => {
+            // Part of a value, or one with characters replaced, would be pasted as if it were the whole.
+            if help::was_cut(&ran.stdout) {
+                return Err(format!(
+                    "printed more than {} KB; nothing was copied",
+                    help::MAX_READ / 1024
+                ));
+            }
+            if std::str::from_utf8(&ran.stdout).is_err() {
+                return Err("printed something other than UTF-8 text; nothing was copied".to_string());
+            }
+            let text = help::plain(&ran.stdout);
+            let text = text.trim_end_matches('\n');
+            if text.is_empty() {
+                return Err("printed nothing to copy".to_string());
+            }
+            Ok(Finished::Copy(text.to_string()))
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    fn ran(code: i32, stdout: &str, stderr: &str) -> Ran {
+        Ran {
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            status: Some(ExitStatus::from_raw(code << 8)),
+        }
+    }
+
+    fn shown(ran: &Ran) -> Shown {
+        match finish(Output::Show, "Deploy", ran) {
+            Ok(Finished::Show(shown)) => shown,
+            other => panic!("expected output to show, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn copy_takes_standard_output_without_its_last_newlines() {
+        for (printed, copied) in [
+            ("203.0.113.5\n", "203.0.113.5"),
+            ("a\nb\n\n", "a\nb"),
+            ("  kept  \n", "  kept  "),
+            ("a\r\nb\r\n", "a\nb"),
+            ("\u{1b}[32mgreen\u{1b}[0m\n", "green"),
+        ] {
+            // Act
+            let finished = finish(Output::Copy, "IP", &ran(0, printed, "a warning"));
+
+            // Assert
+            assert_eq!(finished, Ok(Finished::Copy(copied.to_string())), "{printed:?}");
+        }
+    }
+
+    #[test]
+    fn copy_leaves_the_clipboard_alone_when_there_is_no_whole_text_to_copy() {
+        // Arrange
+        let cut = Ran {
+            stdout: vec![b'a'; help::MAX_READ + 1],
+            ..ran(0, "", "")
+        };
+        let binary = Ran {
+            stdout: vec![0xff, 0xfe, b'a'],
+            ..ran(0, "", "")
+        };
+
+        for (ran, reason) in [
+            (ran(0, "\n", "only a warning"), "printed nothing"),
+            (cut, "more than"),
+            (binary, "UTF-8"),
+        ] {
+            // Act
+            let error = finish(Output::Copy, "IP", &ran).unwrap_err();
+
+            // Assert
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn show_takes_standard_error_only_when_nothing_else_was_printed() {
+        assert_eq!(shown(&ran(0, "out\n", "err\n")).text, "out");
+        assert_eq!(
+            shown(&ran(0, "\n", "Everything up-to-date\n")).text,
+            "Everything up-to-date"
+        );
+        assert_eq!(shown(&ran(0, "", "")).text, "");
+    }
+
+    #[test]
+    fn long_output_is_cut_for_showing_and_kept_whole_for_copying() {
+        // Arrange
+        let long: String = (0..500).map(|line| format!("line {line}\n")).collect();
+
+        // Act
+        let short = shown(&ran(0, "short\n", ""));
+        let long = shown(&ran(0, &long, ""));
+
+        // Assert
+        assert_eq!(short.full, None);
+        assert!(long.text.ends_with('…'));
+        assert!(long.full.unwrap().ends_with("line 499"));
+    }
+
+    #[test]
+    fn a_failure_reports_standard_error_or_the_exit_status() {
+        for output in Output::ALL {
+            // Act
+            let said = finish(
+                output,
+                "Deploy",
+                &ran(3, "halfway\n", "\u{1b}[31mno such host\u{1b}[0m\n"),
+            );
+            let silent = finish(output, "Deploy", &ran(3, "halfway\n", ""));
+
+            // Assert
+            assert_eq!(said, Err("failed (exit status: 3):\nno such host".to_string()));
+            assert_eq!(silent, Err("failed (exit status: 3)".to_string()));
+        }
+    }
+}

@@ -629,6 +629,17 @@
                   onclick={() => (form.env = [...form.env, ['', '']])}>Add variable</button
                 >
               </div>
+              <label class="flex flex-col gap-1">
+                <span class={label}>Output</span>
+                <span class="text-xs text-zinc-500">
+                  With Show or Copy, a script that fails shows why. It is stopped after 10 minutes.
+                </span>
+                <select data-annotate="command-output" class="{input} w-auto self-start" bind:value={form.output}>
+                  <option value="">Discard</option>
+                  <option value="show">Show in the launcher</option>
+                  <option value="copy">Copy to the clipboard</option>
+                </select>
+              </label>
             {/if}
           {/if}
 
