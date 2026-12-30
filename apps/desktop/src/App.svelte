@@ -166,6 +166,25 @@
     invoke('copy_text', { text: output.full ?? output.text, showing });
   }
 
+  /** Where the pointer was last seen in this showing. */
+  let pointer: { x: number; y: number } | null = null;
+
+  /**
+   * The pointer selects the row under it. The page also gets this event when rows move under a resting pointer (the
+   * window appears, output takes room above them): that is not the user choosing a row.
+   */
+  function point(event: MouseEvent, index: number) {
+    const last = pointer;
+    pointer = { x: event.screenX, y: event.screenY };
+    if (last && last.x === pointer.x && last.y === pointer.y) return;
+    selected = index;
+    if (last) {
+      outputFirst = false;
+      used = true;
+      moved = true;
+    }
+  }
+
   const current = $derived<Row | undefined>(rows[selected]);
 
   interface MenuItem {
@@ -599,6 +618,7 @@
         outputFirst = false;
         used = false;
         moved = false;
+        pointer = null;
         notices = [];
         timesHidden += 1;
         releaseModifiers();
@@ -812,7 +832,7 @@
             class="mx-1 flex cursor-default items-center gap-3 rounded-lg px-4 py-2 {index === selected
               ? 'bg-amber-500/25'
               : ''}"
-            onmousemove={() => (selected = index)}
+            onmousemove={(event) => point(event, index)}
             onclick={() => run(row)}
             oncontextmenu={(event) => openMenu(event, row, index)}
           >
