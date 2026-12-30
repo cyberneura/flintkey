@@ -738,9 +738,9 @@ output: copy
   in another app by the time the script ends. A click in the window gives it the keyboard. On Windows, where the window
   cannot appear without taking key input, the result waits and is shown the next time the user shows the launcher.
   Copying works there while the launcher stays hidden.
-- Enter copies the newest output only while nothing is typed and the selection has not been moved since it appeared.
-  Output that arrives while the launcher is in use is shown with a Copy button and does not change what Enter does.
-  Output of several scripts is listed newest first. It goes away when the window hides.
+- Enter copies the newest output only while nothing is typed and the selection has not been moved, with keys or the
+  pointer, since it appeared. Output that arrives while the launcher is in use is shown with a Copy button and does not
+  change what Enter does. Output of several scripts is listed newest first. It goes away when the window hides.
 - Hotkeys and Try in the settings window work the same (Try reports a failure in the settings window).
 - Secret references are resolved just before the script runs, as always. What it printed is kept in memory until the
   launcher has shown it, and is neither logged nor written to disk.
