@@ -14,7 +14,7 @@ the configuration is kept as files, can be shared across machines with Git, and 
 | App search with icons (macOS, Windows) | Implemented |
 | Built-in system commands (macOS; on Windows, Settings and its pages) | Implemented |
 | Built-in commands for Flintkey itself (settings, adding a command, the configuration folder) | Implemented (not checked on a real machine) |
-| Calculator in the launcher (`1+2*3`, `sqrt(2)`) | Implemented |
+| Calculator in the launcher (`1+2*3`, `sqrt(2)`), with unit conversion (`10 in to cm`) | Implemented |
 | Quick translation (`quick_translate`, modifier keys + Enter; the Anthropic API, Claude Code, Codex, fm or a script) | Implemented (not checked on a real machine; each translator was run for real from the tests) |
 | Quick chat (`quick_chat`, modifier keys + Enter opens a chat with Claude Code, Codex or fm) | Implemented (not checked on a real machine; `fm respond` itself was run for real) |
 | Several modifier keys, and the left or right key of a pair, for the quick features | Implemented (not checked on a real machine: the page was driven with synthetic key events in Chromium, not WebKit) |
@@ -930,7 +930,33 @@ parse whole (`c++`, `2fa`, `g foo`). Starting the input with `=` answers anythin
 than 256 bytes, or nested more than 64 deep (parentheses, function arguments, signs and exponents each count), are
 not read.
 
-Currency conversion (`100 usd in jpy`) is not implemented: it needs exchange rates from the network.
+### Unit conversion
+
+`<number or calculation> <unit> to <unit>` (or `in` for `to`) is answered in the same row
+(`crates/flintkey-core/src/units.rs`): `10 in to cm`, `72 F in C`, `(3+2) km to mi`. The row shows the value with its
+unit (`25.4 cm`); Enter copies the value alone (`25.4`). Everything above applies: the exact-keyword rule, full-width
+characters, 12 significant digits, the length limit.
+
+- Length, mass, temperature, volume, area, speed, data and time. Units of different kinds (`5 km to kg`), an unknown
+  unit, and an input without the unit to convert to (`10 in`) show no row, nor do searches such as `log in` and
+  `how to tie a tie`.
+- Units are read by symbol or English name, singular or plural, in any case; the exceptions are the data units
+  below. `m²`, `m^2`, `m2` and `sq m` are the same.
+- Where a spelling could mean two units:
+
+| Typed | Read as |
+| --- | --- |
+| `gal`, `qt`, `pt`, `cup`, `fl oz`, `tbsp`, `tsp` | US liquid measures. The imperial ones are `uk gal`, `uk pt`, `uk fl oz` |
+| `ton` | The US ton (2000 lb). `t` and `tonne` are 1000 kg; `uk ton` is 2240 lb |
+| `oz` | Mass. The volume is `fl oz` |
+| `kB`, `MB`, `GB`, `TB`, `PB` | Powers of 1000. `KiB`, `MiB` and so on are powers of 1024 |
+| `Kb`, `Mb`, `Gb`, `Tb`, `b` | Bits, only when written exactly so (`100 Mb to MB` is `12.5 MB`). In any other case, including all lowercase (`mb`), they are bytes, except `b` |
+| `m`, `mi`, `min` | Metre, mile, minute |
+| `nm` | Nanometre. The nautical mile is `nmi` |
+| `c`, `f`, `k` | Degrees Celsius, degrees Fahrenheit, kelvin |
+
+- Months and years are not units here, because their length varies. Currencies (`100 usd in jpy`) are not either:
+  they need exchange rates from the network.
 
 ## Quick translation
 

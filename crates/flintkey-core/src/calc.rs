@@ -8,6 +8,11 @@
 //! An input is only answered when it is clearly a calculation, so typing a keyword is never taken over: it has to
 //! use an operator, a function or `!` (`42`, `-5` and `pi` alone are not answered). Starting the input with `=`
 //! answers anything that parses (`=pi`).
+//!
+//! `<number or calculation> <unit> to|in <unit>` is a calculation too (`10 in to cm`, see [`crate::units`]). Both
+//! units have to be there, so `10 in` is not answered while the rest is being typed.
+
+use crate::units;
 
 /// The id of the calculator's row. No command file can have it: `:` is not in file names Flintkey writes.
 pub const ID: &str = "calc:result";
@@ -28,8 +33,20 @@ pub struct Answer {
     /// The expression as read, without the leading `=` and surrounding whitespace.
     pub expression: String,
     pub value: f64,
-    /// The value as shown and copied: up to 12 significant digits, without a thousands separator.
+    /// The value as copied: up to 12 significant digits, without a thousands separator.
     pub text: String,
+    /// The unit `value` is in, for a conversion. Shown, not copied.
+    pub unit: Option<&'static str>,
+}
+
+impl Answer {
+    /// The answer as shown: the value, with its unit if it has one.
+    pub fn shown(&self) -> String {
+        match self.unit {
+            Some(unit) => format!("{} {unit}", self.text),
+            None => self.text.clone(),
+        }
+    }
 }
 
 /// The answer to `input` when it is a calculation; `None` otherwise (or when the result is not a finite number,
@@ -44,6 +61,32 @@ pub fn evaluate(input: &str) -> Option<Answer> {
         Some(rest) => (true, rest.trim()),
         None => (false, trimmed),
     };
+    let (value, unit) = match calculate(expression, forced) {
+        Some(value) => (value, None),
+        None => conversion(expression).map(|(value, unit)| (value, Some(unit)))?,
+    };
+    if !value.is_finite() {
+        return None;
+    }
+    Some(Answer {
+        expression: expression.to_string(),
+        value,
+        text: format_number(value),
+        unit,
+    })
+}
+
+/// `10 in to cm`: the converted value and the symbol of its unit.
+fn conversion(text: &str) -> Option<(f64, &'static str)> {
+    units::requests(text).find_map(|request| {
+        // A plain number will do here: the units already say that it is a calculation.
+        let value = calculate(request.value, true)?;
+        Some((units::convert(value, request.from, request.to), request.to.symbol))
+    })
+}
+
+/// The value of an arithmetic expression. Unless `forced`, one that calculates nothing (`42`, `pi`) has none.
+fn calculate(expression: &str, forced: bool) -> Option<f64> {
     let tokens = tokenize(expression)?;
     let mut parser = Parser {
         tokens: &tokens,
@@ -52,15 +95,7 @@ pub fn evaluate(input: &str) -> Option<Answer> {
         operations: 0,
     };
     let value = parser.expression()?;
-    if parser.position != tokens.len() || !(forced || parser.operations > 0) || !value.is_finite() {
-        return None;
-    }
-    let text = format_number(value);
-    Some(Answer {
-        expression: expression.to_string(),
-        value,
-        text,
-    })
+    (parser.position == tokens.len() && (forced || parser.operations > 0)).then_some(value)
 }
 
 /// Full-width ASCII (U+FF01–U+FF5E) and the ideographic space become ASCII; `×`, `÷` and `−` become `*`, `/`, `-`.
@@ -499,6 +534,101 @@ mod tests {
         let answer = evaluate("  = 1 + 1 ").unwrap();
         assert_eq!(answer.expression, "1 + 1");
         assert_eq!(answer.value, 2.0);
+    }
+
+    fn shown(input: &str) -> Option<String> {
+        evaluate(input).map(|answer| answer.shown())
+    }
+
+    #[test]
+    fn converts_units_of_each_kind() {
+        for (input, expected) in [
+            ("10 in to cm", "25.4 cm"),
+            ("5 km in mi", "3.10685596119 mi"),
+            ("1 nautical mile to km", "1.852 km"),
+            ("150 lb to kg", "68.0388555 kg"),
+            ("1 ton to kg", "907.18474 kg"),
+            ("1 t to kg", "1000 kg"),
+            ("72 F to C", "22.2222222222 °C"),
+            ("-40 F to C", "-40 °C"),
+            ("-5 c to f", "23 °F"),
+            ("32 °F to °C", "0 °C"),
+            ("-459.67 F to K", "0 K"),
+            ("0 K to C", "-273.15 °C"),
+            ("1e308 km to mi", "6.21371192237e307 mi"),
+            ("1 gal to l", "3.785411784 L"),
+            ("1 uk gal to l", "4.54609 L"),
+            ("8 fl oz to cups", "1 cup"),
+            ("1 acre to m2", "4046.8564224 m²"),
+            ("100 sq ft to m^2", "9.290304 m²"),
+            ("100 km/h to mph", "62.1371192237 mph"),
+            ("20 knots in km/h", "37.04 km/h"),
+            ("1 GB to MB", "1000 MB"),
+            ("1 GiB to MiB", "1024 MiB"),
+            ("1 gib to gb", "1.073741824 GB"),
+            ("100 Mb to MB", "12.5 MB"),
+            ("90 min to h", "1.5 h"),
+            ("2 weeks in days", "14 d"),
+        ] {
+            assert_eq!(shown(input).as_deref(), Some(expected), "{input:?}");
+        }
+        // Only noise is taken for 0 degrees.
+        assert!(evaluate("32.000000001 F to C").unwrap().value > 5e-10);
+    }
+
+    #[test]
+    fn a_conversion_takes_a_calculation_and_the_ways_a_number_is_typed() {
+        assert_eq!(shown("(3+2) km to mi"), shown("5 km to mi"));
+        assert_eq!(shown("2^2 m to cm").as_deref(), Some("400 cm"));
+        assert_eq!(shown("1/4 in to mm").as_deref(), Some("6.35 mm"));
+        assert_eq!(shown("10in to cm").as_deref(), Some("25.4 cm"));
+        assert_eq!(shown("1e3 m TO KM").as_deref(), Some("1 km"));
+        assert_eq!(shown("１０　ｉｎ　ｔｏ　ｃｍ").as_deref(), Some("25.4 cm"));
+        assert_eq!(shown("＝−４０ Ｆ to C").as_deref(), Some("-40 °C"));
+        // `in` is the word that asks and a unit.
+        assert_eq!(shown("10 in in cm").as_deref(), Some("25.4 cm"));
+        assert_eq!(shown("25.4 cm in in").as_deref(), Some("10 in"));
+        assert_eq!(shown("1 in in in").as_deref(), Some("1 in"));
+        // The value alone is copied.
+        let answer = evaluate("10 in to cm").unwrap();
+        assert_eq!((answer.text.as_str(), answer.unit), ("25.4", Some("cm")));
+        assert_eq!(evaluate("1+2").unwrap().shown(), "3");
+    }
+
+    #[test]
+    fn answers_only_a_whole_conversion_between_like_units() {
+        for input in [
+            // Still being typed.
+            "10 in",
+            "5 m",
+            "10 in to",
+            "10 in to c m",
+            "km to mi",
+            "to cm",
+            // Different kinds, and units that are not known.
+            "5 km to kg",
+            "5 F to m",
+            "1 oz to ml",
+            "5 parsec to km",
+            "5 km to parsec",
+            "100 usd in jpy",
+            "1 month to days",
+            // Searches with these words in them.
+            "log in",
+            "log in to g",
+            "sign in to c",
+            "how to tie a tie",
+            "in",
+            "to",
+            "in to in",
+            "to in to",
+            "2 in 1",
+            // Not a number.
+            "1/0 km to mi",
+            "(3+ km to mi",
+        ] {
+            assert_eq!(evaluate(input), None, "{input:?}");
+        }
     }
 
     #[test]

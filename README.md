@@ -20,7 +20,8 @@ It stays in the menu bar (the system tray on Windows) and opens an input window 
   a help line you write.
 - **Apps and system settings, built in.** Installed apps are listed with their icons. On macOS, System Settings panes,
   locking the screen, restarting and more; on Windows, the Settings pages.
-- **Calculator.** `2^10`, `sqrt(2)*3`, `sin(pi/4)` are answered in the first row; Enter copies the result.
+- **Calculator.** `2^10`, `sqrt(2)*3`, `sin(pi/4)` are answered in the first row, and so are units
+  (`10 in to cm`, `72 F to C`); Enter copies the result.
 - **Send it somewhere.** When nothing matches, send the text to Google, ChatGPT, Claude or Spotlight, or to any web
   address or shell command you add. No prefixes: type first, choose afterwards.
 - **Quick translate (Option+Enter).** Translates between two languages with the English pronunciation, using

@@ -516,10 +516,11 @@ impl Session {
             .collect();
         if let Some(answer) = calc::evaluate(query).filter(|_| self.answers_calculations()) {
             // A keyword typed exactly keeps the first row, so Enter still runs that command.
-            let typed = query.trim();
+            // Compared in lowercase, as the search does.
+            let typed = query.trim().to_lowercase();
             let keyword_first = rows
                 .first()
-                .is_some_and(|first| first.keywords.iter().any(|keyword| keyword.eq_ignore_ascii_case(typed)));
+                .is_some_and(|first| first.keywords.iter().any(|keyword| keyword.to_lowercase() == typed));
             rows.insert(usize::from(keyword_first), calc_row(&answer));
         }
         // Nothing matches what is typed: offer where it can be sent instead.
@@ -705,7 +706,7 @@ impl Session {
 fn calc_row(answer: &calc::Answer) -> Row {
     Row {
         id: calc::ID.to_string(),
-        title: answer.text.clone(),
+        title: answer.shown(),
         keywords: Vec::new(),
         hotkey: None,
         kind: "calc",
@@ -891,6 +892,7 @@ mod tests {
         // Act
         let calculated = session.search("1 + 2");
         let typed = session.search("s");
+        let converted = session.search("10 in to cm");
         let keyword = session.search("2*2");
         let without_symbols = session.search("3*3");
 
@@ -901,6 +903,9 @@ mod tests {
         assert!(!calculated[0].editable);
         assert_eq!(calculated[0].detail, "1 + 2 · Enter to copy");
         assert!(calculated[1..].iter().all(|row| row.id != calc::ID));
+        assert_eq!(converted[0].id, calc::ID);
+        assert_eq!(converted[0].title, "25.4 cm");
+        assert_eq!(converted[0].detail, "10 in to cm · Enter to copy");
         assert_eq!(ids(&typed), vec!["site"]);
         // A keyword typed exactly stays first; the answer comes right after it.
         assert_eq!(ids(&keyword)[..2], ["double", calc::ID]);
