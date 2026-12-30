@@ -1,7 +1,18 @@
-import { intentFor, moveSelection, type KeyInput } from './keys';
+import { intentFor, isImeKey, moveSelection, type KeyInput } from './keys';
 
 // `AltGraph` is the right Alt on layouts that use it for typing characters (Windows).
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'Fn', 'Super', 'Hyper']);
+
+/**
+ * Whether the key opens (and closes) the menu of the selected row: ⌘K on macOS, Ctrl+K elsewhere. On macOS Ctrl+K stays
+ * the text field's own (delete to the end). Not during IME composition.
+ */
+export function isMenuShortcut(input: KeyInput & { altKey?: boolean }, mac: boolean): boolean {
+  if (isImeKey(input) || input.shiftKey || input.altKey || input.key.toLowerCase() !== 'k') {
+    return false;
+  }
+  return mac ? input.metaKey === true && !input.ctrlKey : input.ctrlKey && !input.metaKey;
+}
 
 /** What a key does while a row's menu is open. */
 export type MenuKey =
@@ -15,7 +26,7 @@ export type MenuKey =
 
 /**
  * The launcher's keys, applied to a menu of `count` items whose highlighted item is `active` (-1 for none): they
- * move in it, plain Enter chooses the highlighted item or the first (Run) when none is, and Esc closes only the
+ * move in it, plain Enter chooses the highlighted item or the first (what Enter does on the row) when none is, and Esc closes only the
  * menu. Enter with modifier keys passes, as it may be a quick feature's keys.
  */
 export function menuKey(
@@ -46,7 +57,8 @@ export function menuKey(
 /**
  * Where to draw a menu of `width` × `height` opened at the pointer (`x`, `y`) in a view of `viewWidth` ×
  * `viewHeight`: at the pointer, or on its other side when it would not fit, and never past the view's edges (the
- * window does not grow for it).
+ * window does not grow for it). `above` is where its bottom goes when it opens upwards, if not at `y`: a menu opened
+ * under a row must not cover the row.
  */
 export function placeMenu(
   x: number,
@@ -55,10 +67,11 @@ export function placeMenu(
   height: number,
   viewWidth: number,
   viewHeight: number,
+  above: number = y,
 ): { left: number; top: number } {
   const margin = 4;
   const left = x + width + margin <= viewWidth ? x : x - width;
-  const top = y + height + margin <= viewHeight ? y : y - height;
+  const top = y + height + margin <= viewHeight ? y : above - height;
   return {
     left: Math.max(margin, Math.min(left, viewWidth - width - margin)),
     top: Math.max(margin, Math.min(top, viewHeight - height - margin)),

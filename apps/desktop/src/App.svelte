@@ -1,12 +1,12 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { iconLoader, pickIcon, type IconRef, type IconState } from './lib/icons';
   import TypeIcon from './lib/TypeIcon.svelte';
   import { intentFor, moveSelection } from './lib/keys';
   import { latestOnly } from './lib/latest';
-  import { menuKey, placeMenu } from './lib/menu';
+  import { isMenuShortcut, menuKey, placeMenu } from './lib/menu';
   import { chatHint, type ChatSettings } from './lib/chat-key';
   import {
     enterFit,
@@ -17,26 +17,20 @@
     track,
     type Flags,
     type Held,
-    type Modifiers,
   } from './lib/modifier';
-  import { afterKeyword, completion, hint, missing, type Param } from './lib/params';
+  import { afterKeyword, completion, hint, missing } from './lib/params';
+  import { rowMenu, type Destination, type MenuRow, type RowAction, type RowMenuItem } from './lib/row-menu';
   import { direction, type TranslateSettings, type Translation } from './lib/translate';
 
-  interface Row {
+  interface Row extends MenuRow {
     id: string;
     title: string;
-    keywords: string[];
     hotkey: string | null;
-    kind: string;
     detail: string;
     /** Pictures to show, best first. When none loads, the row shows the icon of its `kind`. */
     icons: IconRef[];
-    /** Values typed after the keyword, in order. */
-    params: Param[];
     /** Whether it has help to show below the input. */
     help: boolean;
-    /** Whether it comes from a command file, which the settings window can open. */
-    editable: boolean;
   }
 
   /** The id of the calculator's row (`calc::ID` in the core). */
@@ -55,16 +49,8 @@
     translate: TranslateSettings | null;
     /** Quick chat, when the settings turn it on. */
     chat: ChatSettings | null;
-    /** The destinations of `send_to` that have keys of their own. */
-    send_to: SendTo[];
-  }
-
-  /** A place the typed text can be sent to with its keys and Enter (`send_to` in the settings). */
-  interface SendTo {
-    /** The id `run` takes. */
-    id: string;
-    title: string;
-    modifier: Modifiers;
+    /** Where the typed text can be sent. */
+    send_to: Destination[];
   }
 
   /** What a script printed (`output: show`). */
@@ -104,9 +90,11 @@
     chatSettings !== null && fit(chatSettings.modifier, modifierFlags, modifierSides) === 'yes',
   );
 
-  let sendTo = $state<SendTo[]>([]);
+  let sendTo = $state<Destination[]>([]);
   /** The destination whose keys are held down: show what Enter with them does. */
-  const sendHeld = $derived(sendTo.find((destination) => fit(destination.modifier, modifierFlags, modifierSides) === 'yes'));
+  const sendHeld = $derived(
+    sendTo.find((destination) => destination.modifier && fit(destination.modifier, modifierFlags, modifierSides) === 'yes'),
+  );
 
   function releaseModifiers() {
     modifierFlags = noFlags();
@@ -168,46 +156,93 @@
 
   const current = $derived<Row | undefined>(rows[selected]);
 
-  interface MenuItem {
-    label: string;
-    /** The key that does the same in the launcher, shown on the right. */
-    key?: string;
-    act: () => void;
-  }
   /**
-   * The context menu of a row, opened with a right click. Keys move in it while it is open. Its items act on the row
-   * it was opened on (by id), so a list that changes meanwhile does not move them to another row.
+   * The menu of a row, opened with a right click or with ⌘K (Ctrl+K). Keys move in it while it is open. Its items act
+   * on the row it was opened on (by id), so a list that changes meanwhile does not move them to another row.
    */
-  let menu = $state<{ x: number; y: number; items: MenuItem[]; active: number } | null>(null);
+  let menu = $state<{
+    row: Row;
+    x: number;
+    y: number;
+    /** Where the menu ends when there is no room for it below `y`. */
+    above: number;
+    items: RowMenuItem[];
+    /** The index of the first item that sends what is typed. */
+    sendFrom: number;
+    active: number;
+  } | null>(null);
+  let menuElement: HTMLElement | undefined = $state();
   let menuWidth = $state(0);
   let menuHeight = $state(0);
   const menuPlace = $derived(
-    menu ? placeMenu(menu.x, menu.y, menuWidth, menuHeight, window.innerWidth, window.innerHeight) : null,
+    menu ? placeMenu(menu.x, menu.y, menuWidth, menuHeight, window.innerWidth, window.innerHeight, menu.above) : null,
   );
 
-  function openMenu(event: MouseEvent, row: Row, index: number) {
-    event.preventDefault();
-    if (!row.editable) {
-      menu = null;
-      return;
-    }
-    selected = index;
-    const items: MenuItem[] = [
-      { label: 'Run', key: '↵', act: () => run(row) },
-      {
-        label: 'Edit Command…',
-        act: () =>
-          invoke('edit_command', { id: row.id }).catch((error) => {
-            notices = [String(error)];
-          }),
-      },
-    ];
-    menu = { x: event.clientX, y: event.clientY, items, active: -1 };
+  function openMenu(row: Row, place: { x: number; y: number; above: number }, active: number) {
+    const { row: own, send } = rowMenu(row, query, sendTo, mac);
+    menu = { row, ...place, items: [...own, ...send], sendFrom: own.length, active };
   }
 
-  function choose(item: MenuItem) {
+  function onContextMenu(event: MouseEvent, row: Row, index: number) {
+    event.preventDefault();
+    selected = index;
+    openMenu(row, { x: event.clientX, y: event.clientY, above: event.clientY }, -1);
+  }
+
+  /** ⌘K was pressed and the menu waits for the list to catch up with the typing. */
+  let menuComing = false;
+
+  /** Opens the menu of the selected row, under it. Like Enter, not on a row of the list for an earlier text. */
+  async function openSelectedMenu() {
+    const pressedIn = showing;
+    menuComing = true;
+    await results.settled();
+    if (!menuComing || pressedIn !== showing) return;
+    menuComing = false;
+    const row = rows[selected];
+    if (!row) return;
+    // The list may have been replaced just now.
+    await tick();
+    const item = list?.children[selected];
+    if (!item || pressedIn !== showing) return;
+    item.scrollIntoView({ block: 'nearest' });
+    const { left, top, bottom } = item.getBoundingClientRect();
+    openMenu(row, { x: left + 56, y: bottom, above: top }, 0);
+  }
+
+  $effect(() => {
+    if (menu && menu.active >= 0) {
+      menuElement?.querySelectorAll('[role=menuitem]')[menu.active]?.scrollIntoView({ block: 'nearest' });
+    }
+  });
+
+  function choose(item: RowMenuItem) {
+    const row = menu?.row;
     menu = null;
-    item.act();
+    if (row) act(row, item.action);
+  }
+
+  function act(row: Row, action: RowAction) {
+    const asked = (request: Promise<unknown>) =>
+      request.catch((error) => {
+        notices = [String(error)];
+      });
+    switch (action.kind) {
+      case 'run':
+        return run(row);
+      case 'send':
+        return send(action.to);
+      case 'edit':
+        return asked(invoke('edit_command', { id: row.id }));
+      case 'copy-url':
+        return asked(invoke('copy_url', { id: row.id, showing, query }));
+      case 'reveal':
+        return asked(invoke('reveal_app', { id: row.id, showing }));
+      case 'copy-path':
+        return asked(invoke('copy_text', { text: action.path, showing }));
+      case 'new-app-command':
+        return asked(invoke('new_app_command', { id: row.id }));
+    }
   }
   const ghost = $derived(current && !composing ? hint(current.keywords, current.params, query) : '');
   /** The command whose keyword is typed, when it has help. */
@@ -456,6 +491,31 @@
       }
       menuClosedBy = null;
     }
+    if (isMenuShortcut(event, mac)) {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (menu || menuComing) {
+        menu = null;
+        menuComing = false;
+      } else {
+        openSelectedMenu();
+      }
+      return;
+    }
+    if (menuComing) {
+      const intent = intentFor(event);
+      if (intent === 'hide') {
+        // As if the menu were there already: Esc closes only it.
+        menuClosedBy = event.key;
+      }
+      if (intent !== null) {
+        // Meant for the menu, which is not there yet: the row it would act on is not known either.
+        event.preventDefault();
+        if (intent !== 'hide') return;
+      }
+      if (intent === 'hide' || event.key.length === 1 || event.key === 'Backspace') menuComing = false;
+      if (intent === 'hide') return;
+    }
     const menuWasOpen = menu !== null;
     if (menu) {
       const action = menuKey(event, menu.active, menu.items.length);
@@ -494,7 +554,9 @@
       if (!event.repeat) startTranslation();
       return;
     }
-    const sendFits = sendTo.map((destination) => enterFit(event, destination.modifier, modifierSides));
+    const sendFits = sendTo.map((destination) =>
+      destination.modifier ? enterFit(event, destination.modifier, modifierSides) : 'no',
+    );
     const sending = sendTo[sendFits.indexOf('yes')];
     if (sending) {
       event.preventDefault();
@@ -537,7 +599,7 @@
   }
 
   /** Sends what is typed to a destination. An error (nothing could be started) is shown with the window kept open. */
-  async function send(destination: SendTo) {
+  async function send(destination: Destination) {
     try {
       await invoke('run', { id: destination.id, showing, query });
     } catch (error) {
@@ -591,6 +653,7 @@
       listen('launcher-hidden', () => {
         trace(`hidden after ${keydowns} keydowns`);
         menu = null;
+        menuComing = false;
         keydowns = 0;
         showing = 0;
         query = '';
@@ -769,7 +832,7 @@
         data-annotate="send-hint"
         class="shrink-0 border-t border-zinc-700 px-5 py-3 text-xs text-zinc-400 select-none"
       >
-        {modifierLabel(sendHeld.modifier, mac)}↵ {sendHeld.title}
+        {sendHeld.modifier && modifierLabel(sendHeld.modifier, mac)}↵ {sendHeld.title}
       </div>
     {/if}
 
@@ -814,7 +877,7 @@
               : ''}"
             onmousemove={() => (selected = index)}
             onclick={() => run(row)}
-            oncontextmenu={(event) => openMenu(event, row, index)}
+            oncontextmenu={(event) => onContextMenu(event, row, index)}
           >
             <div class="flex size-8 shrink-0 items-center justify-center">
               {#if picture}
@@ -887,10 +950,11 @@
     ></div>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
+      bind:this={menuElement}
       role="menu"
       tabindex="-1"
       data-annotate="row-menu"
-      class="fixed z-20 min-w-44 rounded-lg border border-zinc-600/60 bg-zinc-800 py-1 text-sm text-zinc-100 shadow-xl"
+      class="fixed z-20 max-h-[calc(100vh-0.5rem)] max-w-[calc(100vw-0.5rem)] min-w-44 overflow-y-auto rounded-lg border border-zinc-600/60 bg-zinc-800 py-1 text-sm text-zinc-100 shadow-xl"
       style:left="{menuPlace.left}px"
       style:top="{menuPlace.top}px"
       style:visibility={menuWidth > 0 ? 'visible' : 'hidden'}
@@ -899,7 +963,10 @@
       onmousedown={(event) => event.stopPropagation()}
       oncontextmenu={(event) => event.preventDefault()}
     >
-      {#each menu.items as item, index (item.label)}
+      {#each menu.items as item, index}
+        {#if index === menu.sendFrom}
+          <div role="separator" class="my-1 border-t border-zinc-600/60"></div>
+        {/if}
         <button
           type="button"
           role="menuitem"
@@ -911,9 +978,11 @@
           onmousemove={() => menu && (menu.active = index)}
           onclick={() => choose(item)}
         >
-          <span>{item.label}</span>
-          {#if item.key}
-            <span class="text-xs text-zinc-500">{item.key}</span>
+          <span class="truncate">{item.label}</span>
+          {#if item.action.kind === 'run'}
+            <span class="text-xs text-zinc-500">↵</span>
+          {:else if item.action.kind === 'send' && item.action.to.modifier}
+            <span class="text-xs text-zinc-500">{modifierLabel(item.action.to.modifier, mac)}↵</span>
           {/if}
         </button>
       {/each}

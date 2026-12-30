@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { menuKey, placeMenu } from './menu';
+import { isMenuShortcut, menuKey, placeMenu } from './menu';
 
 describe('placeMenu', () => {
   it('opens at the pointer when the menu fits there', () => {
@@ -24,6 +24,14 @@ describe('placeMenu', () => {
 
     // Assert
     expect(placed).toEqual({ left: 100, top: 390 });
+  });
+
+  it('leaves the row it belongs to visible when it opens upwards', () => {
+    // Arrange / Act: under a row that spans 400 to 450.
+    const placed = placeMenu(100, 450, 160, 60, 720, 480, 400);
+
+    // Assert
+    expect(placed).toEqual({ left: 100, top: 340 });
   });
 
   it('stays inside a view too small for either side', () => {
@@ -93,5 +101,28 @@ describe('menuKey', () => {
     ['Enter', { isComposing: true, keyCode: 229 }],
   ] as const)('passes %s %o to the launcher', (name, overrides) => {
     expect(menuKey(key(name, overrides), 0, 2)).toEqual({ kind: 'pass' });
+  });
+});
+
+describe('isMenuShortcut', () => {
+  const k = { key: 'k', keyCode: 75, isComposing: false, ctrlKey: false, shiftKey: false, metaKey: false, altKey: false };
+
+  it('is ⌘K on macOS and Ctrl+K elsewhere', () => {
+    expect(isMenuShortcut({ ...k, metaKey: true }, true)).toBe(true);
+    expect(isMenuShortcut({ ...k, key: 'K', metaKey: true }, true)).toBe(true);
+    expect(isMenuShortcut({ ...k, ctrlKey: true }, true)).toBe(false);
+    expect(isMenuShortcut({ ...k, ctrlKey: true }, false)).toBe(true);
+    expect(isMenuShortcut({ ...k, metaKey: true }, false)).toBe(false);
+  });
+
+  it('is nothing with other modifier keys, or without any', () => {
+    expect(isMenuShortcut(k, true)).toBe(false);
+    expect(isMenuShortcut({ ...k, metaKey: true, shiftKey: true }, true)).toBe(false);
+    expect(isMenuShortcut({ ...k, ctrlKey: true, altKey: true }, false)).toBe(false);
+  });
+
+  it('is left to the input method during composition', () => {
+    expect(isMenuShortcut({ ...k, metaKey: true, isComposing: true }, true)).toBe(false);
+    expect(isMenuShortcut({ ...k, ctrlKey: true, keyCode: 229 }, false)).toBe(false);
   });
 });

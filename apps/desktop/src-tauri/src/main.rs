@@ -157,7 +157,7 @@ struct View {
     translated: Option<Translated>,
     /// Quick chat, when `settings.yaml` turns it on.
     chat: Option<ChatView>,
-    /// The destinations of `send_to` that have keys of their own.
+    /// The destinations of `send_to`.
     send_to: Vec<SendView>,
 }
 
@@ -230,28 +230,28 @@ struct Refreshed {
     translate: Option<TranslateView>,
     /// Quick chat, when `settings.yaml` turns it on.
     chat: Option<ChatView>,
-    /// The destinations of `send_to` that have keys of their own.
+    /// The destinations of `send_to`.
     send_to: Vec<SendView>,
 }
 
-/// A destination of `send_to` the launcher can send to with its keys and Enter, whatever the list shows.
+/// A destination of `send_to` the launcher can send to from a row's menu, or with its keys and Enter, whatever the
+/// list shows.
 #[derive(Serialize)]
 struct SendView {
     /// What `run` takes to send to it.
     id: String,
     title: String,
-    modifier: flintkey_core::modifier::Modifiers,
+    /// `None` when it has no keys of its own.
+    modifier: Option<flintkey_core::modifier::Modifiers>,
 }
 
 fn send_views(session: &Session) -> Vec<SendView> {
     session
         .destinations()
-        .filter_map(|(index, destination)| {
-            Some(SendView {
-                id: flintkey_core::send::id(index, destination),
-                title: destination.title.clone(),
-                modifier: destination.modifier?,
-            })
+        .map(|(index, destination)| SendView {
+            id: flintkey_core::send::id(index, destination),
+            title: destination.title.clone(),
+            modifier: destination.modifier,
         })
         .collect()
 }
@@ -544,6 +544,39 @@ fn copy_text(app: AppHandle, state: State<'_, AppState>, text: String, showing: 
         forget_translation(&state);
         copy_and_hide(app, text, showing);
     }
+}
+
+/// Copies the URL command `id` opens with the values typed in `query`, and hides the window, once per showing like a
+/// run. On an error the window stays open.
+#[tauri::command]
+fn copy_url(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64, query: String) -> Result<(), String> {
+    let url = state.session.lock().unwrap().url(&id, &query)?;
+    copy_text(app, state, url, showing);
+    Ok(())
+}
+
+/// Shows the installed app `id` in Finder / Explorer and hides the window, once per showing like a run.
+#[tauri::command]
+fn reveal_app(app: AppHandle, state: State<'_, AppState>, id: String, showing: u64) -> Result<(), String> {
+    let file = state.session.lock().unwrap().app_file(&id)?;
+    if !state.showing.lock().unwrap().claim(showing) {
+        return Ok(());
+    }
+    hide_launcher(&app);
+    std::thread::spawn(move || {
+        if let Err(error) = settings_ui::reveal_path(&file, true) {
+            notify(&app, format!("Could not show {}: {error}", file.display()));
+        }
+    });
+    Ok(())
+}
+
+/// Opens the settings window on a new command that opens the installed app `id`.
+#[tauri::command]
+fn new_app_command(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let new = state.session.lock().unwrap().new_app(&id)?;
+    show_settings(&app, SettingsRequest::new_app(new));
+    Ok(())
 }
 
 /// Starts a quick chat with the launcher's text: stops the agent of any earlier chat, hides the launcher and shows the
@@ -1179,6 +1212,8 @@ pub struct SettingsRequest {
     pane: Option<&'static str>,
     /// Start a new command with this title (which may be empty).
     new_command: Option<String>,
+    /// Start a new command that opens this app.
+    new_app: Option<session::NewApp>,
     /// Open the command file with this id.
     edit_command: Option<String>,
 }
@@ -1195,15 +1230,23 @@ impl SettingsRequest {
         Self {
             pane: Some(builtin::Pane::Commands.name()),
             new_command: Some(title),
-            edit_command: None,
+            ..Self::default()
         }
     }
 
     fn edit_command(id: String) -> Self {
         Self {
             pane: Some(builtin::Pane::Commands.name()),
-            new_command: None,
             edit_command: Some(id),
+            ..Self::default()
+        }
+    }
+
+    fn new_app(app: session::NewApp) -> Self {
+        Self {
+            pane: Some(builtin::Pane::Commands.name()),
+            new_app: Some(app),
+            ..Self::default()
         }
     }
 }
@@ -1407,6 +1450,9 @@ fn main() -> ExitCode {
             translate,
             speak,
             copy_text,
+            copy_url,
+            reveal_app,
+            new_app_command,
             quick_chat,
             chat_session,
             open_link,

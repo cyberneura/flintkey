@@ -645,7 +645,8 @@ pub fn reveal(state: State<'_, AppState>, id: Option<String>) -> Result<(), Prob
     reveal_path(&target, id.is_some()).map_err(|error| vec![error.to_string()])
 }
 
-fn reveal_path(path: &Path, select: bool) -> std::io::Result<()> {
+/// Opens `path` with the system, or with `select` shows it selected in its folder (Finder / Explorer).
+pub(crate) fn reveal_path(path: &Path, select: bool) -> std::io::Result<()> {
     if !select {
         return open::that_detached(path);
     }
@@ -707,7 +708,7 @@ pub fn open_settings(app: AppHandle) {
     crate::show_settings(&app, crate::SettingsRequest::default());
 }
 
-/// Opens the settings window at the command file `id`. Used by the launcher's context menu on a row.
+/// Opens the settings window at the command file `id`. Used by the launcher's menu on a row.
 #[tauri::command]
 pub fn edit_command(app: AppHandle, id: String) {
     crate::show_settings(&app, crate::SettingsRequest::edit_command(id));
