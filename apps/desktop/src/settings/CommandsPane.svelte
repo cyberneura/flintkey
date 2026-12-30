@@ -5,7 +5,6 @@
   import { filterCommands, sameChoice, settle, tagCounts, untaggedCount, type TagChoice } from './commandFilter';
   import FolderButton from './FolderButton.svelte';
   import HotkeyPicker from './HotkeyPicker.svelte';
-  import { newCommandFields } from './newCommand';
   import Problems from './Problems.svelte';
   import TokenInput from './TokenInput.svelte';
 
@@ -152,11 +151,11 @@
   let titleInput = $state<HTMLInputElement>();
 
   /**
-   * Starts a new command from what was typed after "Add New Command…" in the launcher. Unsaved edits are asked
+   * Starts a new command with what the launcher gives it: what was typed after "Add New Command…", or an app. Unsaved edits are asked
    * about first, as with New; a new command nothing was typed into yet is simply replaced.
    */
-  export function newCommand(typed: string) {
-    prefill = newCommandFields(typed);
+  export function newCommand(fields: Partial<CommandForm>) {
+    prefill = fields;
     const untouched = creating && draft() === startedNew;
     if (dirty && !untouched) {
       pendingSwitch = null;

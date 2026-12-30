@@ -86,6 +86,13 @@ logging out are built in. On Windows, the Settings pages (Bluetooth, Network, Di
 
 Flintkey learns what you choose, so the commands you use often move up.
 
+## Do more with a row: Command+K
+
+Press Command+K (Ctrl+K on Windows) to see what else you can do with the selected row. For an app: show it in Finder,
+copy its path, or start a command for it, to give it a keyword or a hotkey. For a command: edit it, or copy its URL. For
+anything you typed: send it to Google, ChatGPT or another place, even when something matches. A right click opens the
+same menu.
+
 ## Calculate in the launcher
 
 ![Typing "sqrt(2)*3 + 2^10" shows 1028.24264069](images/calculator.png)
@@ -100,8 +107,9 @@ volumes, areas, speeds, data sizes and times work, without a network connection.
 ![When nothing matches "how to center a div", the list offers Search Google, Send to ChatGPT, Send to Claude and Send to Spotlight](images/send-to.png)
 
 When nothing matches, the list offers to send the text somewhere: Google, ChatGPT, Claude or Spotlight. You type
-first and choose where it goes afterwards, so there are no prefixes to remember. You can change the list to any web
-address or shell command, and give a destination its own keys (for example, Shift+Enter always searches Google).
+first and choose where it goes afterwards, so there are no prefixes to remember. When something does match, Command+K
+offers the same places. You can change the list to any web address or shell command, and give a destination its own keys
+(for example, Shift+Enter always searches Google).
 
 ## Translate with Option+Enter
 

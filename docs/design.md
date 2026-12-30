@@ -182,19 +182,37 @@ A white background is never shown, not even for a moment.
 | The `quick_translate` modifier keys + Enter | Translate the input (see [Quick translation](#quick-translation)) |
 | The `quick_chat` modifier keys + Enter | Start a chat with the input as the first message (see [Quick chat](#quick-chat)) |
 | The modifier keys of a `send_to` destination + Enter | Send the input there (see [Send to](#send-to)) |
+| ⌘K (Ctrl+K elsewhere) | Open the menu of the selected row, or close it |
 | Esc | Hide the window |
 
 - Keys during IME composition (including the Enter that commits) are not treated as launcher controls.
 - A candidate row can also be run by clicking it.
-- Right-clicking a row that comes from a command file opens a menu: Run, and Edit Command…, which opens the settings
-  window at that command (unsaved edits there are asked about first). The arrow keys (and Tab, Ctrl+N / Ctrl+P) move
-  in the menu, Enter chooses the highlighted item (Run when none is), Esc closes only the menu, and a click outside it
-  only closes it. The items act on the row the menu was opened on, even if the list changes meanwhile. Enter with
-  modifier keys closes the menu and does a quick feature's work if they are its keys, and nothing otherwise. Any other
-  key (except a modifier key on its own) closes the menu and does what it does in the launcher. An Enter or Esc that
-  closed the menu does nothing more while it is held down (its repeats do not reach the launcher). Built-in commands,
-  apps, the calculator's answer and `send_to` destinations have no file, and a file whose name the settings window
-  refuses (one with `:`) cannot be opened there, so these have no menu.
+- ⌘K (Ctrl+K elsewhere) opens the menu of the selected row under it, and closes it again; right-clicking a row opens
+  the same menu at the pointer. On macOS, Ctrl+K stays the text field's own (delete to the end). What it offers:
+
+  | Row | Items |
+  |---|---|
+  | A command file | Run, Copy URL (a `url` command), Edit Command… (the settings window at that command; unsaved edits there are asked about first) |
+  | An installed app | Open, Show in Finder (Show in Explorer on Windows), Copy Path, Add Command for This App… |
+  | A built-in command, the calculator's answer, a `send_to` destination | What Enter does |
+  | Any of these but a destination, while something is typed | Also every `send_to` destination, below a line: the text can be sent although something matches (see [Send to](#send-to)) |
+
+  - Copy URL copies the URL that Run would open, with the values typed after the keyword. While a required value is
+    missing there is no such URL, so the item is left out.
+  - Add Command for This App… opens the settings window on a new command of `type: app` with the app filled in, ready
+    for a keyword or a hotkey. `app` is the app's name, so the file works on other machines, or its path when the name
+    means another app here.
+  - Windows gives only an id for many apps (those from the Store, and programs under Program Files), not where they are.
+    Show in Explorer and Copy Path are left out for those.
+  - A command file whose name the settings window refuses (one with `:`) has no Edit Command….
+- In the menu, the arrow keys (and Tab, Ctrl+N / Ctrl+P) move, Enter chooses the highlighted item (the first when none
+  is), Esc closes only the menu, and a click outside it only closes it. The items act on the row the menu was opened on,
+  even if the list changes meanwhile. Enter with modifier keys closes the menu and does a quick feature's work if they
+  are its keys, and nothing otherwise. Any other key (except a modifier key on its own) closes the menu and does what it
+  does in the launcher. An Enter or Esc that closed the menu does nothing more while it is held down (its repeats do not
+  reach the launcher).
+- Like Enter, ⌘K waits for the search results for the typed text. An Enter or arrow key pressed before the menu is there
+  does nothing: the row it would act on is not known yet. Esc or typing calls the menu off.
 - When nothing matches what is typed, the list offers where the text can be sent (see [Send to](#send-to)).
 - Enter runs only after the search results for the typed text are reflected in the list.
 - When the input is a command's keyword (alone or followed by values), the parameters still to type are shown
@@ -1227,6 +1245,7 @@ prefix or keyword is needed.
   counted. A row's id is `send:`, its position, and a mark of its title and target: the list is shown before it is
   chosen from, and if the settings change in between, the app refuses to send rather than send to whatever stands at
   that position now.
+- While something is typed, the menu of a row (⌘K, see [Controls](#controls)) offers them all, whatever matches.
 - A destination with `modifier` can also be sent to at any time, with those keys and Enter, whatever the list shows.
   While the keys are held and something is typed, a line below the input says so (`⌃↵ Search Google`). The keys
   follow the rules of [the quick features' keys](#modifier-keys-of-the-quick-features), and must not overlap theirs.
@@ -1364,7 +1383,7 @@ Plugins will be external processes (any language, a crash does not stop the main
 
 Opened from the tray menu (Settings…, or About Flintkey for the About pane), with ⌘, (Ctrl+, elsewhere) in the
 launcher, with one of the launcher's [built-in commands](#built-in-commands-for-flintkey-itself), or at a command
-with Edit Command… in a row's right-click menu. The panes are,
+with Edit Command…, or on a new command for an app, from a row's menu (see [Controls](#controls)). The panes are,
 in order: General, Commands, one per quick feature (Quick translation, Quick chat), Send to, About. Everything it changes is
 written
 to the YAML files through `Store`, so hand-written comments and formatting survive (see "Saving"). A file can also be

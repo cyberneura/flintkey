@@ -46,6 +46,25 @@ pub struct Row {
     pub help: bool,
     /// Whether the settings window can open it: it comes from a command file whose name `Store` accepts.
     pub editable: bool,
+    /// Set for an installed app found on this machine, which has no command file.
+    pub app: Option<RowApp>,
+    /// Whether it is a command file's URL, which can be copied ([`Session::url`]).
+    pub url: bool,
+}
+
+/// What the menu of an app's row needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RowApp {
+    /// Where the app is. `None` when Windows only gives an id for it.
+    pub path: Option<String>,
+}
+
+/// What a new command that opens an app starts with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NewApp {
+    pub title: String,
+    /// The `app` value: the app's name when that finds the same app, or else its path.
+    pub app: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -512,6 +531,13 @@ impl Session {
                 let mut found = row(stored, &self.entry_icons[index], from_file);
                 // A file named by hand with a character `Store` refuses (`:`) is read but cannot be opened there.
                 found.editable = from_file && self.store.command_path(&stored.id).is_ok();
+                found.url = from_file && matches!(stored.command.action, Action::Url { .. });
+                found.app = (!from_file)
+                    .then(|| self.installed(&stored.id))
+                    .flatten()
+                    .map(|installed| RowApp {
+                        path: apps::file(&installed.path).map(|path| path.display().to_string()),
+                    });
                 found
             })
             .collect();
@@ -557,6 +583,61 @@ impl Session {
         }))
     }
 
+    /// The installed app whose row has the id `id`. `None` for every other row, including a command file that was given
+    /// such an id by hand.
+    fn installed(&self, id: &str) -> Option<&InstalledApp> {
+        if self.commands.iter().any(|stored| stored.id == id) {
+            return None;
+        }
+        let path = Path::new(id.strip_prefix(APP_ID_PREFIX)?);
+        self.apps.iter().find(|installed| installed.path == path)
+    }
+
+    /// The file of the installed app `id`, to show in the file manager.
+    pub fn app_file(&self, id: &str) -> Result<PathBuf, String> {
+        let installed = self.installed(id).ok_or_else(|| format!("`{id}` no longer exists"))?;
+        apps::file(&installed.path)
+            .map(Path::to_path_buf)
+            .ok_or_else(|| format!("Windows does not say where {} is", installed.name))
+    }
+
+    /// What a new command that opens the installed app `id` starts with.
+    pub fn new_app(&self, id: &str) -> Result<NewApp, String> {
+        let installed = self.installed(id).ok_or_else(|| format!("`{id}` no longer exists"))?;
+        // The name works on other machines too. Not when it means another app (two copies, or versions, of one).
+        let by_name = apps::find(&self.apps, &installed.name, &self.home).is_some_and(|found| found == installed);
+        Ok(NewApp {
+            title: installed.name.clone(),
+            app: if by_name {
+                installed.name.clone()
+            } else {
+                flintkey_core::paths::collapse_home(&installed.path, &self.home)
+            },
+        })
+    }
+
+    /// The URL command `id` opens, with the values typed after its keyword in `typed` (the launcher's input).
+    pub fn url(&self, id: &str, typed: &str) -> Result<String, String> {
+        match self.bound(self.entry(id)?, typed, None)? {
+            Action::Url { url } => Ok(url),
+            _ => Err(format!("`{id}` opens no URL")),
+        }
+    }
+
+    /// The action of `stored` with the values typed after its keyword in `typed`.
+    fn bound(&self, stored: &StoredCommand, typed: &str, shell: Option<&str>) -> Result<Action, String> {
+        let command = &stored.command;
+        let values = params::after_keyword(&command.keywords, typed)
+            .map(|rest| params::values(&command.params, rest))
+            .unwrap_or_default();
+        params::bind(
+            &command.action,
+            &command.params,
+            &values,
+            params::Shell::of(self.os, shell),
+        )
+    }
+
     /// The title of command `id`, and what is done with what it prints.
     pub fn output(&self, id: &str) -> Result<(String, Option<Output>), String> {
         let command = &self.entry(id)?.command;
@@ -594,17 +675,7 @@ impl Session {
         if self.own_request(id, typed).is_some() {
             return Err(format!("`{id}` is done by Flintkey itself; it launches nothing"));
         }
-        let stored = self.entry(id)?;
-        let command = &stored.command;
-        let values = params::after_keyword(&command.keywords, typed)
-            .map(|rest| params::values(&command.params, rest))
-            .unwrap_or_default();
-        let mut action = params::bind(
-            &command.action,
-            &command.params,
-            &values,
-            params::Shell::of(self.os, shell),
-        )?;
+        let mut action = self.bound(self.entry(id)?, typed, shell)?;
         // Windows cannot start an app by the name the Start menu shows, which is how `find` may have known it (and
         // hidden the app's own row).
         if self.os == Os::Windows
@@ -722,6 +793,8 @@ fn calc_row(answer: &calc::Answer) -> Row {
         params: Vec::new(),
         help: false,
         editable: false,
+        app: None,
+        url: false,
     }
 }
 
@@ -745,6 +818,8 @@ fn send_row(id: String, destination: &SendTo) -> Row {
         params: Vec::new(),
         help: false,
         editable: false,
+        app: None,
+        url: false,
     }
 }
 
@@ -780,6 +855,8 @@ fn row(stored: &StoredCommand, icons: &[IconRef], from_file: bool) -> Row {
             .collect(),
         help: command.help.is_some() || command.help_run.is_some(),
         editable: false,
+        app: None,
+        url: false,
     }
 }
 
@@ -861,6 +938,8 @@ mod tests {
                 params: vec![],
                 help: false,
                 editable: true,
+                app: None,
+                url: true,
             }
         );
         assert_eq!(
@@ -978,11 +1057,81 @@ mod tests {
                 hotkey: None,
                 kind: "app",
                 detail: calculator.clone(),
-                icons: vec![IconRef::App { path: calculator }],
+                icons: vec![IconRef::App {
+                    path: calculator.clone()
+                }],
                 params: vec![],
                 help: false,
                 editable: false,
+                app: Some(RowApp { path: Some(calculator) }),
+                url: false,
             }]
+        );
+    }
+
+    #[test]
+    fn a_new_command_for_an_app_uses_its_name_unless_that_means_another_app() {
+        // Arrange: two apps of one name.
+        let fixture = Fixture::new();
+        let mut session = fixture.session(Os::Windows);
+        let app = |name: &str, id: &str| InstalledApp {
+            name: name.into(),
+            path: format!("{}{id}", apps::APPS_FOLDER).into(),
+            aliases: Vec::new(),
+        };
+        let reading = session.reading();
+        session.apply(Read {
+            number: reading.number,
+            icons: reading.store.load_icons(),
+            commands: reading.store.load_commands(),
+            usage: Usage::default(),
+            apps: Some(vec![
+                app("Notes", "First!App"),
+                app("Notes", r"C:\Notes\notes.exe"),
+                app("Clock", "Clock!App"),
+            ]),
+        });
+        let id = |id: &str| format!("{APP_ID_PREFIX}{}{id}", apps::APPS_FOLDER);
+
+        // Act
+        let clock = session.new_app(&id("Clock!App")).unwrap();
+        let second = session.new_app(&id(r"C:\Notes\notes.exe")).unwrap();
+        let rows = session.search("clock");
+
+        // Assert
+        assert_eq!((clock.title.as_str(), clock.app.as_str()), ("Clock", "Clock"));
+        assert_eq!(session.new_app(&id("First!App")).unwrap().app, "Notes");
+        assert_eq!(second.app, r"shell:AppsFolder\C:\Notes\notes.exe");
+        assert_eq!(rows[0].app, Some(RowApp { path: None }));
+        assert_eq!(
+            session.app_file(&id(r"C:\Notes\notes.exe")),
+            Ok(PathBuf::from(r"C:\Notes\notes.exe"))
+        );
+        assert!(session.app_file(&id("Clock!App")).is_err());
+        assert!(session.new_app(&id("Gone!App")).is_err());
+    }
+
+    #[test]
+    fn a_url_is_copied_with_the_values_typed() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.command(
+            "repo",
+            "title: Repo\nkeyword: gh\ntype: url\nurl: https://github.com/{name}\nparams:\n  - name: name\n",
+        );
+        fixture.command("deploy", "title: Deploy\ntype: script\nrun: fab deploy\n");
+        let mut session = fixture.session(Os::Macos);
+        session.reload();
+
+        // Act / Assert
+        assert_eq!(
+            session.url("repo", "gh a b"),
+            Ok("https://github.com/a%20b".to_string())
+        );
+        assert!(session.url("deploy", "").is_err());
+        assert_eq!(
+            session.search("").iter().map(|row| row.url).collect::<Vec<_>>(),
+            [false, true]
         );
     }
 

@@ -210,6 +210,17 @@ fn app_name(path: &Path) -> Option<String> {
     (!stem.is_empty()).then(|| stem.to_string())
 }
 
+/// The file of an installed app, when `path` (an [`InstalledApp`]'s) says where it is: always, except on Windows, where
+/// the id of an item of the Apps folder is a file's path only for some programs.
+pub fn file(path: &Path) -> Option<&Path> {
+    let Some(id) = path.to_str().and_then(|path| path.strip_prefix(APPS_FOLDER)) else {
+        return Some(path);
+    };
+    let mut start = id.chars();
+    let drive = start.next().is_some_and(|c| c.is_ascii_alphabetic()) && start.as_str().starts_with(r":\");
+    drive.then(|| Path::new(id))
+}
+
 /// The app that `app` (an `app:` value of a command: a name, or an app's path) refers to, if it was found.
 pub fn find<'a>(apps: &'a [InstalledApp], app: &str, home: &Path) -> Option<&'a InstalledApp> {
     if app.starts_with(APPS_FOLDER) {
@@ -243,6 +254,22 @@ mod tests {
         let path = root.join(relative);
         fs::create_dir_all(path.join("Contents")).unwrap();
         path
+    }
+
+    #[test]
+    fn an_app_has_a_file_unless_the_windows_shell_only_gives_it_an_id() {
+        for (path, expected) in [
+            ("/Applications/Safari.app", Some("/Applications/Safari.app")),
+            (r"shell:AppsFolder\C:\Tools\tool.exe", Some(r"C:\Tools\tool.exe")),
+            (
+                r"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\Git\git-bash.exe",
+                None,
+            ),
+            (r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", None),
+            (r"shell:AppsFolder\https://example.com/", None),
+        ] {
+            assert_eq!(file(Path::new(path)), expected.map(Path::new), "{path}");
+        }
     }
 
     fn names(apps: &[InstalledApp]) -> Vec<&str> {

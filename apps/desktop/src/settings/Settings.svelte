@@ -11,6 +11,7 @@
   import QuickTranslatePane from './QuickTranslatePane.svelte';
   import SendToPane from './SendToPane.svelte';
   import { api } from './api';
+  import { newCommandFields } from './newCommand';
   import { settings } from './state.svelte';
 
   // General and the quick features each have a pane, but they are all `settings.yaml`: they share one form and one
@@ -35,7 +36,7 @@
 
   /**
    * Goes where the app was asked to open the window: a pane (About from the tray, a command of the launcher), a new
-   * command, or a command to edit (the launcher's context menu). The app keeps the request until it is taken here,
+   * command, or a command to edit (the launcher's row menu). The app keeps the request until it is taken here,
    * so one made before this page loaded is not lost.
    */
   async function follow() {
@@ -44,7 +45,8 @@
     const named = panes.find((item) => item.value === request.pane);
     if (named) pane = named.value;
     else if (request.pane === 'licenses') pane = 'licenses';
-    if (request.new_command !== null) commandsPane?.newCommand(request.new_command);
+    if (request.new_command !== null) commandsPane?.newCommand(newCommandFields(request.new_command));
+    if (request.new_app !== null) commandsPane?.newCommand({ kind: 'app', ...request.new_app });
     if (request.edit_command !== null) commandsPane?.editCommand(request.edit_command);
   }
 

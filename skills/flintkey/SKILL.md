@@ -208,7 +208,7 @@ terminal:
 | `quick_chat.directory` | `chat` in Flintkey's state folder | Where the agent runs: an absolute path or `~/…`; must already exist. Not used by `fm` |
 | `quick_chat.inherit` | `false` | `true` lets the CLI load the user's own settings, skills, MCP servers and hooks. Not used by `fm` |
 | `quick_chat.sandbox` | `true` | `false` runs Claude Code's shell commands outside its sandbox, with the user's own permissions. Commands other than reading ones still ask in the chat window first, except, with `inherit: true`, those the user's own permission rules allow. Only used by `claude`; Codex always stays in its read-only sandbox |
-| `send_to` | Search Google, Send to ChatGPT, Send to Claude, Send to Spotlight | A list of where the typed text can be sent. The launcher offers them when nothing matches what is typed. `send_to: []` offers nothing; writing the key replaces the defaults, so repeat the ones to keep |
+| `send_to` | Search Google, Send to ChatGPT, Send to Claude, Send to Spotlight | A list of where the typed text can be sent. The launcher offers them when nothing matches what is typed, and in a row's menu (⌘K, Ctrl+K elsewhere). `send_to: []` offers nothing; writing the key replaces the defaults, so repeat the ones to keep |
 | `send_to[].title` | none: required | The row's title |
 | `send_to[].url` | | A web address with `{query}` where the text goes (percent-encoded) |
 | `send_to[].run` | | A shell command with `{query}` (quoted as one argument) |
