@@ -737,6 +737,8 @@
           outputFirst = false;
           used = true;
           moved = false;
+          // Text can come without a key (dictation, a paste from the menu bar): the items were for the text before.
+          menu = null;
           search(event.currentTarget.value);
         }}
         oncompositionstart={() => (composing = true)}
