@@ -532,9 +532,12 @@ impl Session {
                 // A file named by hand with a character `Store` refuses (`:`) is read but cannot be opened there.
                 found.editable = from_file && self.store.command_path(&stored.id).is_ok();
                 found.url = from_file && matches!(stored.command.action, Action::Url { .. });
-                found.app = self.installed(&stored.id).map(|installed| RowApp {
-                    path: apps::file(&installed.path).map(|path| path.display().to_string()),
-                });
+                found.app = (!from_file)
+                    .then(|| self.installed(&stored.id))
+                    .flatten()
+                    .map(|installed| RowApp {
+                        path: apps::file(&installed.path).map(|path| path.display().to_string()),
+                    });
                 found
             })
             .collect();

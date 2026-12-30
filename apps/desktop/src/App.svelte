@@ -459,8 +459,9 @@
     // copy only if the answer shown is still the answer.
     if (row.id === CALC_ID) {
       const shown = row.title;
+      const pickedIn = showing;
       await results.settled();
-      if (rows.find((found) => found.id === CALC_ID)?.title !== shown) {
+      if (pickedIn !== showing || rows.find((found) => found.id === CALC_ID)?.title !== shown) {
         return;
       }
     }
@@ -494,11 +495,11 @@
   }
 
   /**
-   * The Enter or Esc that closed the menu. Its repeats, until it is released, belong to the menu: held down, they
+   * The Enter and Esc that closed the menu. Their repeats, until they are released, belong to the menu: held down, they
    * would otherwise run the launcher's selected row or hide the window. Kept while the window is hidden (the key may
    * still be held when it is shown again); a new press of the key, not a repeat, forgets it.
    */
-  let menuClosedBy: string | null = null;
+  const menuClosedBy = new Set<string>();
 
   let keydowns = 0;
   function onKeydown(event: KeyboardEvent) {
@@ -510,12 +511,12 @@
       input?.focus();
     }
     followModifiers(event);
-    if (menuClosedBy !== null && event.key === menuClosedBy) {
+    if (menuClosedBy.has(event.key)) {
       if (event.repeat) {
         event.preventDefault();
         return;
       }
-      menuClosedBy = null;
+      menuClosedBy.delete(event.key);
     }
     if (isMenuShortcut(event, mac)) {
       event.preventDefault();
@@ -531,13 +532,13 @@
     if (menuComing) {
       const intent = intentFor(event);
       // As if the menu were there already: Esc closes only it, and holding Enter runs nothing later either.
-      if (event.key === 'Enter' || event.key === 'Escape') menuClosedBy = event.key;
-      if (intent !== null) {
+      if (event.key === 'Enter' || event.key === 'Escape') menuClosedBy.add(event.key);
+      if (intent !== null && intent !== 'settings') {
         // Meant for the menu, which is not there yet: the row it would act on is not known either.
         event.preventDefault();
         if (intent !== 'hide') return;
       }
-      if (intent === 'hide' || event.key.length === 1 || event.key === 'Backspace') menuComing = null;
+      if (intent === 'hide' || intent === 'settings' || event.key.length === 1 || event.key === 'Backspace') menuComing = null;
       if (intent === 'hide') return;
     }
     const menuWasOpen = menu !== null;
@@ -547,7 +548,7 @@
         return;
       }
       if (action.kind !== 'move' && (event.key === 'Enter' || event.key === 'Escape')) {
-        menuClosedBy = event.key;
+        menuClosedBy.add(event.key);
       }
       if (action.kind === 'pass') {
         // Closed first, so typing goes on in the input and a quick feature's keys still work.
@@ -631,7 +632,7 @@
 
   function onKeyup(event: KeyboardEvent) {
     followModifiers(event);
-    if (event.key === menuClosedBy) menuClosedBy = null;
+    menuClosedBy.delete(event.key);
   }
 
   function onBackdropMousedown(event: MouseEvent) {
